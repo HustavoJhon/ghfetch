@@ -2,7 +2,9 @@ use sysinfo::System;
 
 #[derive(Debug, Clone, Default)]
 pub struct SystemInfo {
+    #[allow(dead_code)]
     pub os: String,
+    pub os_pretty: String,
     pub kernel: String,
     pub hostname: String,
     pub cpu: String,
@@ -13,9 +15,164 @@ pub struct SystemInfo {
     pub disk_total: u64,
     pub shell: String,
     pub terminal: String,
+    pub desktop_env: String,
+    pub wm: String,
     pub resolution: String,
     pub uptime: String,
     pub arch: String,
+    pub packages: String,
+}
+
+fn get_linux_distro() -> (String, String) {
+    if let Ok(contents) = std::fs::read_to_string("/etc/os-release") {
+        let mut name = String::new();
+        let mut pretty = String::new();
+        for line in contents.lines() {
+            if line.starts_with("ID=") {
+                name = line.trim_start_matches("ID=").trim_matches('"').to_string();
+            }
+            if line.starts_with("PRETTY_NAME=") {
+                pretty = line.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string();
+            }
+        }
+        if !pretty.is_empty() {
+            return (name, pretty);
+        }
+        if !name.is_empty() {
+            return (name.clone(), name);
+        }
+    }
+
+    if let Ok(out) = std::process::Command::new("lsb_release").args(["-ds"]).output() {
+        let s = String::from_utf8_lossy(&out.stdout).trim_matches('"').to_string();
+        if !s.is_empty() {
+            let id = s.split_whitespace().next().unwrap_or("linux").to_lowercase();
+            return (id, s);
+        }
+    }
+
+    ("linux".to_string(), "Linux".to_string())
+}
+
+fn get_packages() -> String {
+    let mut counts = Vec::new();
+
+    if cfg!(target_os = "linux") {
+        if let Ok(out) = std::process::Command::new("pacman").args(["-Qq"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (pacman)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("dpkg").args(["--get-selections"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.contains("\tinstall"))
+                .count();
+            if count > 0 {
+                counts.push(format!("{} (dpkg)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("rpm").args(["-qa"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (rpm)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("apk").args(["info"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (apk)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("xbps-query").args(["-l"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (xbps)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("nix-env").args(["-q"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (nix)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("flatpak").args(["list"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count().saturating_sub(1);
+            if count > 0 {
+                counts.push(format!("{} (flatpak)", count));
+            }
+        }
+
+        if let Ok(out) = std::process::Command::new("snap").args(["list"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count().saturating_sub(1);
+            if count > 0 {
+                counts.push(format!("{} (snap)", count));
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Ok(out) = std::process::Command::new("brew").args(["list"]).output() {
+            let count = String::from_utf8_lossy(&out.stdout).lines().count();
+            if count > 0 {
+                counts.push(format!("{} (brew)", count));
+            }
+        }
+    }
+
+    if counts.is_empty() {
+        "Unknown".to_string()
+    } else {
+        counts.join(", ")
+    }
+}
+
+fn get_desktop_env() -> String {
+    if let Ok(de) = std::env::var("XDG_CURRENT_DESKTOP") {
+        return de;
+    }
+    if let Ok(de) = std::env::var("DESKTOP_SESSION") {
+        return de;
+    }
+    if cfg!(target_os = "macos") {
+        return "Aqua".to_string();
+    }
+    if cfg!(target_os = "windows") {
+        return "Aero".to_string();
+    }
+    "Unknown".to_string()
+}
+
+fn get_window_manager() -> String {
+    if let Ok(wm) = std::env::var("XDG_SESSION_TYPE") {
+        if wm == "wayland" {
+            if let Ok(wm) = std::env::var("XDG_CURRENT_DESKTOP") {
+                return wm;
+            }
+        }
+    }
+
+    if cfg!(target_os = "linux") {
+        if let Ok(out) = std::process::Command::new("wmctrl").args(["-m"]).output() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for line in s.lines() {
+                if line.starts_with("Name:") {
+                    return line.trim_start_matches("Name:").trim().to_string();
+                }
+            }
+        }
+    }
+
+    if cfg!(target_os = "macos") {
+        return "Quartz Compositor".to_string();
+    }
+
+    "Unknown".to_string()
 }
 
 fn get_gpu() -> String {
@@ -156,10 +313,16 @@ pub fn gather() -> SystemInfo {
     let mut sys = System::new_all();
     sys.refresh_all();
 
-    let os = System::name().unwrap_or_else(|| "Unknown".to_string());
+    let os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
     let kernel = System::kernel_version().unwrap_or_else(|| "Unknown".to_string());
     let hostname = System::host_name().unwrap_or_else(|| "Unknown".to_string());
     let arch = std::env::consts::ARCH.to_string();
+
+    let (os_id, os_pretty) = if cfg!(target_os = "linux") {
+        get_linux_distro()
+    } else {
+        (os_name.clone(), os_name.clone())
+    };
 
     let cpu = sys
         .cpus()
@@ -173,6 +336,9 @@ pub fn gather() -> SystemInfo {
 
     let gpu = get_gpu();
     let resolution = get_resolution();
+    let desktop_env = get_desktop_env();
+    let wm = get_window_manager();
+    let packages = get_packages();
 
     let shell = std::env::var("SHELL")
         .unwrap_or_default()
@@ -196,7 +362,8 @@ pub fn gather() -> SystemInfo {
     }
 
     SystemInfo {
-        os,
+        os: os_id,
+        os_pretty,
         kernel,
         hostname,
         cpu,
@@ -207,9 +374,12 @@ pub fn gather() -> SystemInfo {
         disk_total,
         shell,
         terminal,
+        desktop_env,
+        wm,
         resolution,
         uptime,
         arch,
+        packages,
     }
 }
 
