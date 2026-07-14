@@ -10,6 +10,13 @@ pub struct GitHubProfile {
     pub followers: u64,
     pub following: u64,
     pub public_repos: u64,
+    pub location: Option<String>,
+    pub company: Option<String>,
+    pub blog: Option<String>,
+    pub twitter_username: Option<String>,
+    pub created_at: Option<String>,
+    pub public_gists: u64,
+    pub hireable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +92,15 @@ impl GitHubClient {
     pub fn fetch_profile(&self, username: &str, ttl_hours: u64) -> Option<GitHubProfile> {
         let url = format!("https://api.github.com/users/{}", username);
         let key = format!("profile_{}", username);
+        self.get_json(&url, &key, ttl_hours)
+    }
+
+    pub fn fetch_repos(&self, username: &str, ttl_hours: u64) -> Option<Vec<RepoInfo>> {
+        let url = format!(
+            "https://api.github.com/users/{}/repos?sort=stars&per_page=5&direction=desc",
+            username
+        );
+        let key = format!("repos_{}", username);
         self.get_json(&url, &key, ttl_hours)
     }
 
@@ -201,7 +217,7 @@ impl GitHubClient {
             let id_attr = extract_attr(line, "id").unwrap_or("");
             let parts: Vec<&str> = id_attr.rsplitn(3, '-').collect();
             let row = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let col = parts.get(0).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let col = parts.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
 
             let count = match data_level {
                 Some("0") | None => 0,
@@ -262,6 +278,14 @@ impl GitHubClient {
         }
         None
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoInfo {
+    pub name: String,
+    pub stargazers_count: u64,
+    pub language: Option<String>,
+    pub description: Option<String>,
 }
 
 fn extract_attr<'a>(line: &'a str, attr: &str) -> Option<&'a str> {

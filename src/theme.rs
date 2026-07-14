@@ -122,11 +122,21 @@ impl Icons {
         ("gpu", "\u{1F47B}"),
         ("ram", "\u{1F47B}"),
         ("disk", "\u{1F47B}"),
+        ("packages", "\u{1F4E6}"),
         ("shell", "\u{1F47B}"),
         ("terminal", "\u{1F47B}"),
+        ("de", "\u{1F5A5}\u{FE0F}"),
+        ("wm", "\u{1FA9F}"),
         ("resolution", "\u{1F47B}"),
         ("uptime", "\u{1F47B}"),
         ("arch", "\u{1F47B}"),
+        ("user", "\u{1F464}"),
+        ("location", "\u{1F4CD}"),
+        ("company", "\u{1F3E2}"),
+        ("blog", "\u{1F310}"),
+        ("twitter", "\u{1F426}"),
+        ("hireable", "\u{2705}"),
+        ("repo", "\u{1F4C1}"),
     ];
 
     pub fn get(key: &str) -> &str {
