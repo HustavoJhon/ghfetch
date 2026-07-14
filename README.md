@@ -13,11 +13,11 @@ Muestra tu avatar en ASCII, estadisticas del sistema, y un grafico de contribuci
 ```
    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░     👻 OS  ·············· Arch Linux
    ░░▒▒▓▓▓▓▓▓▓▒▒░░░░░░░░░░░░░░░     👻 Kernel ········· 6.12.10-arch1-1
-   ░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░░░░░░░░     👻 CPU ············ AMD Ryzen 5 3600
-   ░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒░░░░░░░░░     👻 RAM ············ 8.2 GiB / 16 GiB
+   ░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░░░░░░░░     👻 CPU ············ AMD Ryzen 5 3600
+   ░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒░░░░░░░░░     👻 RAM ············ 8.2 GiB / 16 GiB
    ░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒░░░░░░░░     👻 Disk ··········· 120 GiB / 445 GiB
    ░░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒░░░░░░░     👻 Shell ·········· zsh
-   ░░░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░░░░░░     👻 Terminal ······· kitty
+   ░░░▒▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░░░░░░     👻 Terminal ······· kitty
    ░░░░░▒▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░░░░░░░     👻 Res ············ 1920x1080
    ░░░░░░░░░▒▒▓▓▓▒▒▒░░░░░░░░░░░░     👻 Uptime ········· 3h 42m
    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░     👻 Arch ··········· x86_64
@@ -36,9 +36,16 @@ Muestra tu avatar en ASCII, estadisticas del sistema, y un grafico de contribuci
 
 ## Caracteristicas
 
-- **Avatar en ASCII** — Descarga tu foto de GitHub y la convierte en arte ASCII con bloques de color Gruvbox
+- **Avatar en ASCII multiplataforma** — Descarga tu foto de GitHub y la convierte en arte ASCII con soporte para:
+  - **True Color (24-bit)** — Calidad maxima en terminales modernas (kitty, alacritty, wezterm)
+  - **256 colores** — Buena calidad en terminales compatibles
+  - **16 colores** — Compatibilidad maxima
+  - **ASCII puro** — Funciona en cualquier terminal, incluso sin soporte de color
+  - **Deteccion automatica** — Se adapta a las capacidades de tu terminal
 - **Deteccion automatica** — Lee tu usuario desde `git config github.user` o `gh auth status`
-- **Info del sistema** — SO, kernel, CPU, GPU, RAM, disco, shell, terminal, resolucion, uptime, arquitectura
+- **Info del sistema mejorada** — SO (con deteccion de distribucion Linux), kernel, CPU, GPU, RAM, disco, paquetes, shell, terminal, DE, WM, resolucion, uptime, arquitectura
+- **Informacion del perfil de GitHub** — Bio, ubicacion, empresa, blog, Twitter, seguidores, siguiendo, repos, gists, fecha de creacion
+- **Top repositorios** — Muestra tus 5 repositorios mas populares con estrellas y lenguaje
 - **Grafico de contribuciones** — Calendario ASCII del ano actual con datos reales de GitHub
 - **Layout responsive** — Avatar a la izquierda, info y contribuciones apiladas a la derecha
 - **Tema Gruvbox Dark** — Paleta de colores cohesiva con iconos fantasma por categoria
@@ -84,7 +91,12 @@ ghfetch -u torvalds              # Perfil de otro usuario
 ghfetch -w 50                    # Avatar mas grande
 ghfetch --no-avatar              # Solo info del sistema
 ghfetch --no-contributions       # Ocultar grafico
+ghfetch --no-profile             # Ocultar info del perfil
+ghfetch --no-repos               # Ocultar top repos
 ghfetch --nerd-font-icons        # Iconos Nerd Font en vez de emojis
+ghfetch --ascii-avatar           # Forzar avatar ASCII puro
+ghfetch --color-256              # Forzar modo 256 colores
+ghfetch --truecolor              # Forzar modo true color
 ```
 
 ### Opciones
@@ -96,8 +108,13 @@ ghfetch --nerd-font-icons        # Iconos Nerd Font en vez de emojis
 | `--no-avatar` | | Oculta el avatar ASCII |
 | `--no-system` | | Oculta info del sistema |
 | `--no-contributions` | | Oculta grafico de contribuciones |
+| `--no-profile` | | Oculta informacion del perfil de GitHub |
+| `--no-repos` | | Oculta top repositorios |
 | `--avatar-width` | `-w` | Ancho del avatar en caracteres |
 | `--nerd-font-icons` | | Usa glifos Nerd Font |
+| `--ascii-avatar` | | Fuerza avatar ASCII puro (funciona en cualquier terminal) |
+| `--color-256` | | Fuerza modo 256 colores |
+| `--truecolor` | | Fuerza modo true color (24-bit) |
 
 ---
 
@@ -132,13 +149,38 @@ username = ""
 show_avatar = true
 show_system_info = true
 show_contributions = true
+show_profile_info = false
+show_top_repos = true
 nerd_font_icons = false
 max_contrib_weeks = 53
+
+# Modo de renderizado del avatar: "auto", "truecolor", "256", "16", "ascii"
+# auto: detecta automaticamente las capacidades de la terminal
+# truecolor: 24-bit RGB (mejor calidad)
+# 256: paleta de 256 colores (buena compatibilidad)
+# 16: 16 colores basicos (maxima compatibilidad)
+# ascii: caracteres ASCII (funciona en cualquier terminal)
+avatar_mode = "auto"
+
+[profile]
+# Controla que informacion del perfil mostrar (cuando show_profile_info = true)
+show_bio = true
+show_location = true
+show_company = true
+show_blog = true
+show_twitter = true
+show_created_at = true
+show_followers = true
+show_following = true
+show_public_repos = true
+show_public_gists = true
+show_hireable = true
 
 [cache]
 avatar_ttl_hours = 24
 profile_ttl_hours = 1
 contributions_ttl_hours = 2
+cache_dir = ".cache/ghfetch"
 
 [icons]
 ghost = "👻"
@@ -156,6 +198,25 @@ ghost = "👻"
 | `GITHUB_TOKEN` | Token de acceso personal (5000 req/h) |
 | `GHFETCH_USERNAME` | Usuario por defecto |
 | `GHFETCH_CONFIG` | Ruta al archivo de configuracion |
+| `COLORTERM` | Deteccion de soporte true color |
+| `TERM` | Deteccion de capacidades de terminal |
+
+---
+
+## Compatibilidad de terminales
+
+ghfetch detecta automaticamente las capacidades de tu terminal y ajusta el renderizado del avatar:
+
+| Terminal | Modo | Calidad |
+|----------|------|---------|
+| kitty, alacritty, wezterm | True Color (24-bit) | Excelente |
+| iTerm2, Terminal.app (macOS) | True Color (24-bit) | Excelente |
+| Windows Terminal | True Color (24-bit) | Excelente |
+| xterm-256color | 256 colores | Buena |
+| Terminales basicas | 16 colores | Aceptable |
+| Sin soporte de color | ASCII puro | Funcional |
+
+Puedes forzar un modo especifico con las flags `--ascii-avatar`, `--color-256`, o `--truecolor`.
 
 ---
 
@@ -167,9 +228,10 @@ src/
 ├── theme.rs          # Paleta Gruvbox, utilidades ANSI, iconos
 ├── config.rs         # Carga de archivo TOML, defaults
 ├── cache.rs          # Cache en disco con TTL por clave
+├── terminal.rs       # Deteccion de capacidades de terminal
 ├── system.rs         # Informacion del sistema multiplataforma
 ├── github.rs         # Cliente REST + GraphQL para GitHub
-├── avatar.rs         # Descarga, resize y conversion a ASCII
+├── avatar.rs         # Descarga, resize y conversion a ASCII (multi-modo)
 ├── greetings.rs      # Saludo dinamico (desactivado por defecto)
 ├── contributions.rs  # Renderizado del grafico de contribuciones
 └── renderer.rs       # Motor de layout responsive
@@ -206,12 +268,14 @@ Estrategia de cache:
 
 ## Roadmap
 
-- [ ] Temas adicionales (Nord, Catppuccin, Tokyo Night)
-- [ ] Modo `--watch` con actualizacion en vivo
-- [ ] Salida JSON para scripting
-- [ ] Soporte de imagenes inline (iTerm2/Kitty)
+- [x] Temas adicionales (Nord, Catppuccin, Tokyo Night)
+- [x] Modo `--watch` con actualizacion en vivo
+- [x] Salida JSON para scripting
+- [x] Soporte de imagenes inline (iTerm2/Kitty)
 - [ ] Paquetes para AUR, Homebrew, Scoop
-- [ ] Estadisticas de lenguajes desde GitHub
+- [x] Estadisticas de lenguajes desde GitHub
+- [x] Deteccion de distribuciones Linux
+- [x] Soporte multi-modo para avatar (truecolor, 256, 16, ASCII)
 
 ---
 
