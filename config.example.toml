@@ -1,12 +1,24 @@
 # ghfetch configuration
 
+username = ""
+
 [display]
 # Set to false to hide sections
 show_avatar = true
 show_system_info = true
 show_header = false
-show_greeting = true
+show_greeting = false
 show_contributions = true
+show_profile_info = false
+show_top_repos = true
+
+# Avatar rendering mode: "auto", "truecolor", "256", "16", "ascii"
+# auto: detect terminal capabilities
+# truecolor: 24-bit RGB colors (best quality)
+# 256: 256 color palette (good compatibility)
+# 16: basic 16 colors (maximum compatibility)
+# ascii: ASCII art characters (works everywhere)
+avatar_mode = "auto"
 
 # Avatar width in characters (auto-detected if not set)
 # avatar_width = 30
@@ -17,6 +29,20 @@ nerd_font_icons = false
 # Max weeks to show in contribution graph
 max_contrib_weeks = 53
 
+[profile]
+# Control which profile information to show (when show_profile_info = true)
+show_bio = true
+show_location = true
+show_company = true
+show_blog = true
+show_twitter = true
+show_created_at = true
+show_followers = true
+show_following = true
+show_public_repos = true
+show_public_gists = true
+show_hireable = true
+
 [cache]
 # Cache TTL in hours
 avatar_ttl_hours = 24
@@ -25,9 +51,6 @@ contributions_ttl_hours = 2
 
 # Cache directory (relative paths resolve from $HOME)
 cache_dir = ".cache/ghfetch"
-
-# GitHub username (default)
-# username = "hustavojhon"
 
 # GitHub token for higher API rate limits (optional)
 # Set via GITHUB_TOKEN env var or here
@@ -44,8 +67,17 @@ cache_dir = ".cache/ghfetch"
 # cpu = "󰻠"
 # ram = "󰘚"
 # disk = "󰋊"
+# packages = "󰏖"
 # shell = ""
 # terminal = ""
+# de = "󰇄"
+# wm = ""
 # resolution = "󰹑"
 # uptime = "󰅐"
 # arch = "󰘣"
+# user = "󰀄"
+# location = "󰍃"
+# company = "󰅩"
+# blog = "󰖟"
+# twitter = "󰕄"
+# repo = "󰹧"

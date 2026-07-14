@@ -46,9 +46,9 @@ pub fn render_graph(data: &ContributionData, _max_weeks: usize) -> String {
         Ansi::reset(),
         bg_cell(Gruvbox::BG1),
     ));
-    output.push_str(&format!("{}", bg_cell(Gruvbox::GREEN)));
-    output.push_str(&format!("{}", bg_cell(Gruvbox::YELLOW)));
-    output.push_str(&format!("{}", bg_cell(Gruvbox::ORANGE)));
+    output.push_str(&bg_cell(Gruvbox::GREEN).to_string());
+    output.push_str(&bg_cell(Gruvbox::YELLOW).to_string());
+    output.push_str(&bg_cell(Gruvbox::ORANGE).to_string());
     output.push_str(&format!(
         "  {}{}Mas{}",
         Ansi::fg_gruv(Gruvbox::BG3),

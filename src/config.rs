@@ -17,6 +17,9 @@ pub struct Config {
 
     #[serde(default)]
     pub icons: IconsConfig,
+
+    #[serde(default)]
+    pub profile: ProfileConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,11 +48,17 @@ pub struct DisplayConfig {
     #[serde(default = "default_true")]
     pub show_header: bool,
 
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_greeting: bool,
 
     #[serde(default = "default_true")]
     pub show_contributions: bool,
+
+    #[serde(default)]
+    pub show_profile_info: bool,
+
+    #[serde(default = "default_true")]
+    pub show_top_repos: bool,
 
     #[serde(default)]
     pub avatar_width: Option<usize>,
@@ -59,6 +68,9 @@ pub struct DisplayConfig {
 
     #[serde(default = "default_max_contrib_weeks")]
     pub max_contrib_weeks: usize,
+
+    #[serde(default = "default_avatar_mode")]
+    pub avatar_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +80,42 @@ pub struct IconsConfig {
 
     #[serde(default)]
     pub overrides: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileConfig {
+    #[serde(default = "default_true")]
+    pub show_bio: bool,
+
+    #[serde(default = "default_true")]
+    pub show_location: bool,
+
+    #[serde(default = "default_true")]
+    pub show_company: bool,
+
+    #[serde(default = "default_true")]
+    pub show_blog: bool,
+
+    #[serde(default = "default_true")]
+    pub show_twitter: bool,
+
+    #[serde(default = "default_true")]
+    pub show_created_at: bool,
+
+    #[serde(default = "default_true")]
+    pub show_followers: bool,
+
+    #[serde(default = "default_true")]
+    pub show_following: bool,
+
+    #[serde(default = "default_true")]
+    pub show_public_repos: bool,
+
+    #[serde(default = "default_true")]
+    pub show_public_gists: bool,
+
+    #[serde(default = "default_true")]
+    pub show_hireable: bool,
 }
 
 fn default_username() -> String {
@@ -95,6 +143,9 @@ fn default_max_contrib_weeks() -> usize {
 fn default_ghost_icon() -> String {
     "\u{1F47B}".to_string()
 }
+fn default_avatar_mode() -> String {
+    "auto".to_string()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -104,6 +155,7 @@ impl Default for Config {
             cache: CacheConfig::default(),
             display: DisplayConfig::default(),
             icons: IconsConfig::default(),
+            profile: ProfileConfig::default(),
         }
     }
 }
@@ -125,11 +177,14 @@ impl Default for DisplayConfig {
             show_avatar: true,
             show_system_info: true,
             show_header: false,
-            show_greeting: true,
+            show_greeting: false,
             show_contributions: true,
+            show_profile_info: false,
+            show_top_repos: true,
             avatar_width: None,
             nerd_font_icons: false,
             max_contrib_weeks: default_max_contrib_weeks(),
+            avatar_mode: default_avatar_mode(),
         }
     }
 }
@@ -139,6 +194,24 @@ impl Default for IconsConfig {
         Self {
             ghost: default_ghost_icon(),
             overrides: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl Default for ProfileConfig {
+    fn default() -> Self {
+        Self {
+            show_bio: true,
+            show_location: true,
+            show_company: true,
+            show_blog: true,
+            show_twitter: true,
+            show_created_at: true,
+            show_followers: true,
+            show_following: true,
+            show_public_repos: true,
+            show_public_gists: true,
+            show_hireable: true,
         }
     }
 }
