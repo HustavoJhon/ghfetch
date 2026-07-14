@@ -1,4 +1,5 @@
 use crate::cache::Cache;
+use crate::terminal::{self, ColorSupport};
 use crate::theme::{Ansi, Gruvbox};
 use image::GenericImageView;
 use serde::{Deserialize, Serialize};
@@ -13,45 +14,46 @@ struct CachedAvatar {
 
 pub struct AvatarArt {
     pub lines: Vec<String>,
+    #[allow(dead_code)]
     pub width: usize,
 }
 
+#[allow(dead_code)]
 pub fn fetch_ascii_avatar(
     avatar_url: &str,
     target_width: usize,
     cache: &Cache,
     ttl_hours: u64,
 ) -> Option<AvatarArt> {
+    let color_support = terminal::detect_color_support();
+    fetch_ascii_avatar_with_mode(avatar_url, target_width, cache, ttl_hours, color_support)
+}
+
+pub fn fetch_ascii_avatar_with_mode(
+    avatar_url: &str,
+    target_width: usize,
+    cache: &Cache,
+    ttl_hours: u64,
+    color_support: ColorSupport,
+) -> Option<AvatarArt> {
     let cache_key = format!(
-        "avatar_v3_{}_{}",
-        avatar_url.split('/').last().unwrap_or("avatar"),
-        target_width
+        "avatar_v4_{}_{}_{}",
+        avatar_url.split('/').next_back().unwrap_or("avatar"),
+        target_width,
+        match color_support {
+            ColorSupport::TrueColor => "tc",
+            ColorSupport::Color256 => "256",
+            ColorSupport::Color16 => "16",
+            ColorSupport::Ascii => "ascii",
+        }
     );
 
     if let Some(cached) = cache.get::<CachedAvatar>(&cache_key, ttl_hours) {
-        return Some(AvatarArt {
-            lines: cached
-                .pixels
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|rgb| {
-                            format!(
-                                "{}{}{}",
-                                Ansi::bg_rgb(rgb[0], rgb[1], rgb[2]),
-                                ' ',
-                                Ansi::reset()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("")
-                })
-                .collect(),
-            width: cached.width,
-        });
+        return Some(render_pixels(&cached.pixels, cached.width, color_support));
     }
 
-    let raw_img = cache.get_raw(&format!("avatar_raw_{}", avatar_url), ttl_hours)?;
+    let raw_key = format!("avatar_raw_{}", avatar_url);
+    let raw_img = cache.get_raw(&raw_key, ttl_hours)?;
     let img = image::ImageReader::new(Cursor::new(raw_img))
         .with_guessed_format()
         .ok()?
@@ -60,7 +62,11 @@ pub fn fetch_ascii_avatar(
 
     let (iw, ih) = img.dimensions();
     let aspect_ratio = ih as f64 / iw as f64;
-    let char_aspect = 2.0;
+    let char_aspect = if color_support == ColorSupport::Ascii {
+        1.0
+    } else {
+        2.0
+    };
     let target_height = ((target_width as f64 * aspect_ratio) / char_aspect) as usize;
     let target_height = target_height.max(5);
 
@@ -102,7 +108,25 @@ pub fn fetch_ascii_avatar(
     };
     cache.set(&cache_key, &cached);
 
-    let art_lines = pixels
+    Some(render_pixels(&pixels, target_width, color_support))
+}
+
+fn render_pixels(pixels: &[Vec<[u8; 3]>], width: usize, mode: ColorSupport) -> AvatarArt {
+    let lines = match mode {
+        ColorSupport::TrueColor => render_truecolor(pixels),
+        ColorSupport::Color256 => render_256color(pixels),
+        ColorSupport::Color16 => render_16color(pixels),
+        ColorSupport::Ascii => render_ascii(pixels),
+    };
+
+    AvatarArt {
+        lines,
+        width,
+    }
+}
+
+fn render_truecolor(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
+    pixels
         .iter()
         .map(|row| {
             row.iter()
@@ -117,12 +141,61 @@ pub fn fetch_ascii_avatar(
                 .collect::<Vec<_>>()
                 .join("")
         })
-        .collect();
+        .collect()
+}
 
-    Some(AvatarArt {
-        lines: art_lines,
-        width: target_width,
-    })
+fn render_256color(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
+    pixels
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|rgb| {
+                    let idx = terminal::rgb_to_ansi256(rgb[0], rgb[1], rgb[2]);
+                    format!(
+                        "\x1b[48;5;{}m {}{}",
+                        idx,
+                        ' ',
+                        Ansi::reset()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .collect()
+}
+
+fn render_16color(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
+    pixels
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|rgb| {
+                    let idx = terminal::rgb_to_ansi16(rgb[0], rgb[1], rgb[2]);
+                    let code = if idx < 8 {
+                        format!("\x1b[{}m", 40 + idx)
+                    } else {
+                        format!("\x1b[{}m", 100 + idx - 8)
+                    };
+                    format!("{} {}{}", code, ' ', Ansi::reset())
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .collect()
+}
+
+fn render_ascii(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
+    pixels
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|rgb| {
+                    let lum = terminal::luminance(rgb[0], rgb[1], rgb[2]);
+                    terminal::ascii_char_for_luminance(lum)
+                })
+                .collect::<String>()
+        })
+        .collect()
 }
 
 pub fn download_avatar(

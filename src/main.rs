@@ -6,6 +6,7 @@ mod github;
 mod greeting;
 mod renderer;
 mod system;
+mod terminal;
 mod theme;
 
 use clap::Parser;
@@ -32,6 +33,12 @@ struct Cli {
     #[arg(long)]
     no_contributions: bool,
 
+    #[arg(long)]
+    no_profile: bool,
+
+    #[arg(long)]
+    no_repos: bool,
+
     #[arg(short = 'w', long)]
     avatar_width: Option<usize>,
 
@@ -40,6 +47,15 @@ struct Cli {
 
     #[arg(long)]
     nerd_font_icons: bool,
+
+    #[arg(long)]
+    ascii_avatar: bool,
+
+    #[arg(long)]
+    color_256: bool,
+
+    #[arg(long)]
+    truecolor: bool,
 }
 
 fn detect_github_user() -> Option<String> {
@@ -107,6 +123,12 @@ fn main() {
     if cli.no_contributions {
         config.display.show_contributions = false;
     }
+    if cli.no_profile {
+        config.display.show_profile_info = false;
+    }
+    if cli.no_repos {
+        config.display.show_top_repos = false;
+    }
     if let Some(w) = cli.avatar_width {
         config.display.avatar_width = Some(w);
     }
@@ -115,6 +137,15 @@ fn main() {
     }
     if cli.nerd_font_icons {
         config.display.nerd_font_icons = true;
+    }
+    if cli.ascii_avatar {
+        config.display.avatar_mode = "ascii".to_string();
+    }
+    if cli.color_256 {
+        config.display.avatar_mode = "256".to_string();
+    }
+    if cli.truecolor {
+        config.display.avatar_mode = "truecolor".to_string();
     }
 
     let cache = cache::Cache::new(&config.cache.cache_dir);
@@ -127,6 +158,12 @@ fn main() {
 
     let profile = github_client.fetch_profile(&config.username, config.cache.profile_ttl_hours);
 
+    let repos = if config.display.show_top_repos {
+        github_client.fetch_repos(&config.username, config.cache.profile_ttl_hours)
+    } else {
+        None
+    };
+
     let system = system::gather();
 
     let contributions = if config.display.show_contributions {
@@ -135,21 +172,36 @@ fn main() {
         None
     };
 
-    let right_height = renderer::right_panel_height(&system, contributions.as_ref(), &config);
+    let right_height = renderer::right_panel_height(
+        &system,
+        contributions.as_ref(),
+        &config,
+        profile.as_ref(),
+        repos.as_ref(),
+    );
     let desired_width = (right_height as f64 * 2.0) as usize;
     let max_avatar_width = term_width.saturating_sub(45);
     let avatar_width = config.display.avatar_width.unwrap_or_else(|| {
         desired_width.clamp(16, max_avatar_width.max(16))
     });
 
+    let color_support = match config.display.avatar_mode.as_str() {
+        "ascii" => terminal::ColorSupport::Ascii,
+        "256" => terminal::ColorSupport::Color256,
+        "truecolor" => terminal::ColorSupport::TrueColor,
+        "16" => terminal::ColorSupport::Color16,
+        _ => terminal::detect_color_support(),
+    };
+
     let avatar = if config.display.show_avatar {
         if let Some(ref p) = profile {
             avatar::download_avatar(&p.avatar_url, &cache, config.cache.avatar_ttl_hours);
-            avatar::fetch_ascii_avatar(
+            avatar::fetch_ascii_avatar_with_mode(
                 &p.avatar_url,
                 avatar_width,
                 &cache,
                 config.cache.avatar_ttl_hours,
+                color_support,
             )
         } else {
             None
@@ -163,6 +215,8 @@ fn main() {
         &system,
         contributions.as_ref(),
         &config,
+        profile.as_ref(),
+        repos.as_ref(),
     );
 
     for line in &output.lines {
