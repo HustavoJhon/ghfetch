@@ -1,6 +1,7 @@
 //! `ghfetch --doctor`: explains what ghfetch detected and why.
 
 use crate::config::{self, Config};
+use crate::startup::Skip;
 use crate::terminal::{AvatarMode, Capabilities, ColorSupport, ProtocolChoice};
 
 fn color_name(c: ColorSupport) -> &'static str {
@@ -33,6 +34,7 @@ pub fn report(
     choice: ProtocolChoice,
     mode: AvatarMode,
     config: &Config,
+    startup: Result<(), Skip>,
 ) -> Vec<(&'static str, String)> {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
     let native = caps
@@ -87,6 +89,13 @@ pub fn report(
         ("avatar renderer", avatar_mode_name(mode)),
         ("config", config_path),
         ("cache", config.cache.cache_dir.clone()),
+        (
+            "startup here",
+            match startup {
+                Ok(()) => "would run".to_string(),
+                Err(skip) => format!("skipped: {}", skip.reason()),
+            },
+        ),
     ];
     for n in notes {
         rows.push(("note", n.to_string()));
@@ -94,9 +103,15 @@ pub fn report(
     rows
 }
 
-pub fn print(caps: &Capabilities, choice: ProtocolChoice, mode: AvatarMode, config: &Config) {
+pub fn print(
+    caps: &Capabilities,
+    choice: ProtocolChoice,
+    mode: AvatarMode,
+    config: &Config,
+    startup: Result<(), Skip>,
+) {
     println!("ghfetch doctor");
-    for (k, v) in report(caps, choice, mode, config) {
+    for (k, v) in report(caps, choice, mode, config, startup) {
         println!("  {:<18} {}", k, v);
     }
 }
@@ -123,10 +138,12 @@ mod tests {
             ProtocolChoice::Auto,
             AvatarMode::Blocks(ColorSupport::TrueColor),
             &Config::default(),
+            Err(Skip::Ssh),
         );
         let get = |k: &str| rows.iter().find(|(key, _)| *key == k).unwrap().1.clone();
         assert_eq!(get("terminal"), "foot");
         assert_eq!(get("native protocol"), "sixel");
+        assert!(get("startup here").starts_with("skipped: SSH"));
         assert!(get("avatar renderer").starts_with("half-block"));
         assert_eq!(rows.iter().filter(|(k, _)| *k == "note").count(), 2);
         assert_eq!(

@@ -10,6 +10,28 @@ pub struct Config {
     pub display: DisplayConfig,
     pub icons: IconsConfig,
     pub profile: ProfileConfig,
+    pub startup: StartupConfig,
+}
+
+/// Automatic run in new interactive terminals (`ghfetch --startup`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupConfig {
+    pub enabled: bool,
+    pub skip_ssh: bool,
+    pub skip_multiplexer: bool,
+    pub once_per_shell: bool,
+}
+
+impl Default for StartupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            skip_ssh: true,
+            skip_multiplexer: false,
+            once_per_shell: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ mod graphics;
 mod greeting;
 mod process;
 mod renderer;
+mod startup;
 mod system;
 mod terminal;
 mod theme;
@@ -96,6 +97,11 @@ struct Cli {
     /// Print how long ghfetch took (to stderr)
     #[arg(long)]
     timing: bool,
+
+    /// Run as the shell startup hook: cached data only, and silently skip
+    /// non-interactive, nested, SSH or embedded terminals
+    #[arg(long)]
+    startup: bool,
 
     /// Print terminal compatibility diagnostics and exit
     #[arg(long)]
@@ -387,6 +393,21 @@ fn main() {
     apply_flags(&cli, &mut config);
 
     let caps = terminal::detect();
+    let startup_decision = || {
+        let env = |k: &str| std::env::var(k).ok();
+        let ctx = startup::Context {
+            env: &env,
+            stdin_tty: startup::stdin_is_tty(),
+            stdout_tty: caps.is_tty,
+            cols: caps.cols,
+            rows: caps.rows,
+            tty: startup::stdin_tty_name(),
+        };
+        startup::should_run(&config.startup, &ctx)
+    };
+    if cli.startup && startup_decision().is_err() {
+        return;
+    }
     let choice = ProtocolChoice::parse(&config.display.image_protocol).unwrap_or_else(|| {
         eprintln!(
             "ghfetch: unknown image_protocol {:?}, using auto",
@@ -397,13 +418,15 @@ fn main() {
     let avatar_mode =
         terminal::select_avatar_mode(choice, color_override(&config.display.avatar_mode), &caps);
     if cli.doctor {
-        doctor::print(&caps, choice, avatar_mode, &config);
+        doctor::print(&caps, choice, avatar_mode, &config, startup_decision());
         return;
     }
 
     if config.username.is_empty() {
         match detect_github_user() {
             Some(user) => config.username = user,
+            // Never nag from a shell startup file; `--doctor` explains it.
+            None if cli.startup => return,
             None => {
                 eprintln!("ghfetch: could not detect your GitHub username.");
                 eprintln!("  Pass it once:      ghfetch -u YOUR_USER");
@@ -420,15 +443,21 @@ fn main() {
         return;
     }
 
-    let policy = if cli.offline {
+    // At startup the network never delays the prompt: show what is cached
+    // and refresh it in the background for the next terminal.
+    let policy = if cli.offline || cli.startup {
         github::FetchPolicy::CacheOnly
     } else if cli.refresh {
         github::FetchPolicy::Refresh
     } else {
         github::FetchPolicy::Normal
     };
-    let client =
-        github::GitHubClient::new(config.github_token.clone(), cache.clone(), policy, false);
+    let client = github::GitHubClient::new(
+        config.github_token.clone(),
+        cache.clone(),
+        policy,
+        cli.startup,
+    );
     let wanted = wanted(&config);
     let (remote, system) = std::thread::scope(|s| {
         let sys = config
@@ -438,6 +467,9 @@ fn main() {
         let remote = fetch::fetch_all(&client, &config, &wanted);
         (remote, sys.and_then(|h| h.join().ok()))
     });
+    if cli.startup && remote.needs_refresh {
+        startup::spawn_background_refresh(cli.config.as_deref());
+    }
     if cli.offline && remote.needs_refresh {
         eprintln!("ghfetch: some cached data is missing or stale; run `ghfetch --refresh`");
     }
@@ -475,17 +507,18 @@ fn main() {
         repos: remote.repos.as_deref(),
         contributions: remote.contributions.as_ref(),
         has_avatar: remote.avatar.is_some(),
-        remote_note: remote
-            .profile
-            .is_none()
-            .then_some("GitHub data unavailable; showing local information only."),
+        remote_note: remote.profile.is_none().then_some(if cli.startup {
+            "Fetching GitHub data in the background; it will show up in your next terminal."
+        } else {
+            "GitHub data unavailable; showing local information only."
+        }),
     };
     let frame = renderer::Frame {
         cols: caps.cols,
         rows: caps.rows,
         painter,
         cell_aspect: caps.cell_aspect(),
-        fit_height: false,
+        fit_height: cli.startup,
         today: chrono::Local::now().date_naive(),
     };
     let output = renderer::render(&input, &frame, &mut make_avatar);
