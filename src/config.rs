@@ -71,6 +71,9 @@ pub struct DisplayConfig {
 
     #[serde(default = "default_avatar_mode")]
     pub avatar_mode: String,
+
+    #[serde(default = "default_avatar_mode")]
+    pub image_protocol: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +188,7 @@ impl Default for DisplayConfig {
             nerd_font_icons: false,
             max_contrib_weeks: default_max_contrib_weeks(),
             avatar_mode: default_avatar_mode(),
+            image_protocol: default_avatar_mode(),
         }
     }
 }
@@ -216,7 +220,7 @@ impl Default for ProfileConfig {
     }
 }
 
-fn config_path() -> Option<PathBuf> {
+pub fn config_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("GHFETCH_CONFIG") {
         return Some(PathBuf::from(p));
     }

@@ -2,6 +2,7 @@ mod avatar;
 mod cache;
 mod config;
 mod contributions;
+mod doctor;
 mod fetch;
 mod github;
 mod greeting;
@@ -63,6 +64,14 @@ struct Cli {
     #[arg(long)]
     truecolor: bool,
 
+    /// Avatar renderer: auto, kitty, sixel, iterm2, blocks or ascii
+    #[arg(long, value_name = "PROTOCOL", value_parser = parse_protocol)]
+    image_protocol: Option<String>,
+
+    /// Print terminal compatibility diagnostics and exit
+    #[arg(long)]
+    doctor: bool,
+
     /// Use only cached GitHub data (no network access)
     #[arg(long, conflicts_with = "refresh")]
     offline: bool,
@@ -79,6 +88,23 @@ struct Cli {
     /// background updates)
     #[arg(long, hide = true)]
     update_cache: bool,
+}
+
+fn parse_protocol(s: &str) -> Result<String, String> {
+    terminal::ProtocolChoice::parse(s)
+        .map(|_| s.to_ascii_lowercase())
+        .ok_or_else(|| "expected one of: auto, kitty, sixel, iterm2, blocks, ascii".to_string())
+}
+
+/// Color depth forced through `display.avatar_mode`, if any.
+fn color_override(mode: &str) -> Option<terminal::ColorSupport> {
+    match mode {
+        "ascii" => Some(terminal::ColorSupport::Ascii),
+        "16" => Some(terminal::ColorSupport::Color16),
+        "256" => Some(terminal::ColorSupport::Color256),
+        "truecolor" => Some(terminal::ColorSupport::TrueColor),
+        _ => None,
+    }
 }
 
 /// Re-downloads every GitHub resource quietly. A lock file keeps several
@@ -173,18 +199,6 @@ fn main() {
         config.username = u.clone();
     }
 
-    if config.username.is_empty() {
-        if let Some(detected) = detect_github_user() {
-            config.username = detected;
-        } else {
-            eprintln!("ghfetch: no se pudo detectar tu usuario de GitHub.");
-            eprintln!("  Configuralo con:  ghfetch -u TU_USUARIO");
-            eprintln!("  O en el archivo:  ~/.config/ghfetch/config.toml");
-            eprintln!("  O ejecuta:        git config --global github.user TU_USUARIO");
-            std::process::exit(1);
-        }
-    }
-
     if cli.no_avatar {
         config.display.show_avatar = false;
     }
@@ -220,6 +234,37 @@ fn main() {
     }
     if cli.truecolor {
         config.display.avatar_mode = "truecolor".to_string();
+    }
+    if let Some(p) = cli.image_protocol {
+        config.display.image_protocol = p;
+    }
+
+    let caps = terminal::detect();
+    let choice =
+        terminal::ProtocolChoice::parse(&config.display.image_protocol).unwrap_or_else(|| {
+            eprintln!(
+                "ghfetch: unknown image_protocol {:?}, using auto",
+                config.display.image_protocol
+            );
+            terminal::ProtocolChoice::Auto
+        });
+    let avatar_mode =
+        terminal::select_avatar_mode(choice, color_override(&config.display.avatar_mode), &caps);
+    if cli.doctor {
+        doctor::print(&caps, choice, avatar_mode, &config);
+        return;
+    }
+
+    if config.username.is_empty() {
+        if let Some(detected) = detect_github_user() {
+            config.username = detected;
+        } else {
+            eprintln!("ghfetch: no se pudo detectar tu usuario de GitHub.");
+            eprintln!("  Configuralo con:  ghfetch -u TU_USUARIO");
+            eprintln!("  O en el archivo:  ~/.config/ghfetch/config.toml");
+            eprintln!("  O ejecuta:        git config --global github.user TU_USUARIO");
+            std::process::exit(1);
+        }
     }
 
     let cache = cache::Cache::new(&config.cache.cache_dir);
@@ -266,19 +311,17 @@ fn main() {
         profile.as_ref(),
         repos.as_ref(),
     );
-    let desired_width = (right_height as f64 * 2.0) as usize;
+    let desired_width = (right_height as f64 * caps.cell_aspect()) as usize;
     let max_avatar_width = term_width.saturating_sub(45);
     let avatar_width = config
         .display
         .avatar_width
         .unwrap_or_else(|| desired_width.clamp(16, max_avatar_width.max(16)));
 
-    let color_support = match config.display.avatar_mode.as_str() {
-        "ascii" => terminal::ColorSupport::Ascii,
-        "256" => terminal::ColorSupport::Color256,
-        "truecolor" => terminal::ColorSupport::TrueColor,
-        "16" => terminal::ColorSupport::Color16,
-        _ => terminal::detect_color_support(),
+    let color_support = match avatar_mode {
+        terminal::AvatarMode::Ascii => terminal::ColorSupport::Ascii,
+        terminal::AvatarMode::Blocks(c) => c,
+        terminal::AvatarMode::Image(_) => caps.color,
     };
 
     let avatar = remote

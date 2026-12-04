@@ -1,3 +1,27 @@
+//! Terminal capability detection.
+//!
+//! Detection is passive: it only looks at environment variables, the process
+//! tree and `TIOCGWINSZ`. ghfetch never writes queries to the terminal and
+//! waits for replies, so it cannot leave garbage in the shell's input buffer
+//! or hang on terminals that do not answer.
+//!
+//! Image protocol support (what each terminal actually implements):
+//!
+//! | terminal  | kitty graphics | sixel | iTerm2 inline |
+//! |-----------|----------------|-------|---------------|
+//! | kitty     | yes            | no    | no            |
+//! | Ghostty   | yes            | no    | no            |
+//! | WezTerm   | opt-in config  | yes   | yes           |
+//! | foot      | no             | yes   | no            |
+//! | Konsole   | partial        | yes   | no            |
+//! | iTerm2    | no             | yes   | yes           |
+//! | Alacritty | no             | no    | no            |
+//!
+//! Auto mode picks a protocol only for terminals in this table that are known
+//! to support it out of the box. Everything else falls back to text.
+
+use crate::process;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorSupport {
     TrueColor,
@@ -6,27 +30,334 @@ pub enum ColorSupport {
     Ascii,
 }
 
-pub fn detect_color_support() -> ColorSupport {
-    if let Ok(colorterm) = std::env::var("COLORTERM") {
-        if colorterm == "truecolor" || colorterm == "24bit" {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageProtocol {
+    Kitty,
+    Sixel,
+    Iterm2,
+}
+
+impl ImageProtocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            ImageProtocol::Kitty => "kitty",
+            ImageProtocol::Sixel => "sixel",
+            ImageProtocol::Iterm2 => "iterm2",
+        }
+    }
+}
+
+/// What the user asked for (`--image-protocol` / `display.image_protocol`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolChoice {
+    Auto,
+    Force(ImageProtocol),
+    /// Colored half-block text, never an inline image.
+    Blocks,
+    Ascii,
+}
+
+impl ProtocolChoice {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => ProtocolChoice::Auto,
+            "kitty" => ProtocolChoice::Force(ImageProtocol::Kitty),
+            "sixel" => ProtocolChoice::Force(ImageProtocol::Sixel),
+            "iterm2" | "iterm" => ProtocolChoice::Force(ImageProtocol::Iterm2),
+            "blocks" | "none" | "text" => ProtocolChoice::Blocks,
+            "ascii" => ProtocolChoice::Ascii,
+            _ => return None,
+        })
+    }
+}
+
+/// How the avatar will actually be drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarMode {
+    Image(ImageProtocol),
+    Blocks(ColorSupport),
+    Ascii,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalKind {
+    Kitty,
+    Ghostty,
+    WezTerm,
+    Foot,
+    Alacritty,
+    Konsole,
+    ITerm2,
+    AppleTerminal,
+    VsCode,
+    Vte,
+    Xterm,
+    Unknown,
+}
+
+impl TerminalKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            TerminalKind::Kitty => "kitty",
+            TerminalKind::Ghostty => "Ghostty",
+            TerminalKind::WezTerm => "WezTerm",
+            TerminalKind::Foot => "foot",
+            TerminalKind::Alacritty => "Alacritty",
+            TerminalKind::Konsole => "Konsole",
+            TerminalKind::ITerm2 => "iTerm2",
+            TerminalKind::AppleTerminal => "Terminal.app",
+            TerminalKind::VsCode => "VS Code",
+            TerminalKind::Vte => "VTE-based",
+            TerminalKind::Xterm => "xterm",
+            TerminalKind::Unknown => "unknown",
+        }
+    }
+
+    /// The protocol auto mode uses for this terminal, if any.
+    pub fn native_image_protocol(self) -> Option<ImageProtocol> {
+        match self {
+            TerminalKind::Kitty | TerminalKind::Ghostty => Some(ImageProtocol::Kitty),
+            TerminalKind::WezTerm | TerminalKind::ITerm2 => Some(ImageProtocol::Iterm2),
+            TerminalKind::Foot | TerminalKind::Konsole => Some(ImageProtocol::Sixel),
+            _ => None,
+        }
+    }
+}
+
+/// Everything ghfetch knows about the output terminal.
+#[derive(Debug, Clone)]
+pub struct Capabilities {
+    pub is_tty: bool,
+    pub cols: usize,
+    pub rows: usize,
+    /// Size of one character cell in pixels, when the terminal reports it.
+    pub cell_px: Option<(u16, u16)>,
+    pub color: ColorSupport,
+    pub kind: TerminalKind,
+    pub multiplexer: Option<&'static str>,
+    pub ssh: bool,
+}
+
+impl Capabilities {
+    /// Height / width ratio of a cell (2.0 when unknown, the usual value).
+    pub fn cell_aspect(&self) -> f64 {
+        match self.cell_px {
+            Some((w, h)) if w > 0 && h > 0 => h as f64 / w as f64,
+            _ => 2.0,
+        }
+    }
+}
+
+pub type EnvFn<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn has(env: EnvFn, key: &str) -> bool {
+    env(key).is_some_and(|v| !v.is_empty())
+}
+
+pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
+    let term = env("TERM").unwrap_or_default();
+    let program = env("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+
+    if has(env, "KITTY_WINDOW_ID") || term == "xterm-kitty" {
+        return TerminalKind::Kitty;
+    }
+    if program == "ghostty" || term == "xterm-ghostty" || has(env, "GHOSTTY_RESOURCES_DIR") {
+        return TerminalKind::Ghostty;
+    }
+    if program == "wezterm" || has(env, "WEZTERM_EXECUTABLE") {
+        return TerminalKind::WezTerm;
+    }
+    if program == "iterm.app" || has(env, "ITERM_SESSION_ID") {
+        return TerminalKind::ITerm2;
+    }
+    if program == "apple_terminal" {
+        return TerminalKind::AppleTerminal;
+    }
+    if program == "vscode" {
+        return TerminalKind::VsCode;
+    }
+    if term == "foot" || term.starts_with("foot-") {
+        return TerminalKind::Foot;
+    }
+    if has(env, "ALACRITTY_WINDOW_ID") || has(env, "ALACRITTY_SOCKET") || term == "alacritty" {
+        return TerminalKind::Alacritty;
+    }
+    if konsole_supports_sixel(env) {
+        return TerminalKind::Konsole;
+    }
+    if has(env, "VTE_VERSION") {
+        return TerminalKind::Vte;
+    }
+    // TERM may have been overridden (e.g. TERM=xterm-256color in foot.ini):
+    // fall back to the process that owns the pty.
+    if let Some(name) = process::terminal_ancestor(ancestors) {
+        match name.as_str() {
+            "kitty" => return TerminalKind::Kitty,
+            "ghostty" => return TerminalKind::Ghostty,
+            "foot" | "footclient" => return TerminalKind::Foot,
+            "alacritty" => return TerminalKind::Alacritty,
+            "wezterm-gui" | "wezterm" => return TerminalKind::WezTerm,
+            "konsole" => return TerminalKind::Konsole,
+            "xterm" => return TerminalKind::Xterm,
+            _ => {}
+        }
+    }
+    if term.starts_with("xterm") && has(env, "XTERM_VERSION") {
+        return TerminalKind::Xterm;
+    }
+    TerminalKind::Unknown
+}
+
+/// Konsole gained sixel support in 22.04 (KONSOLE_VERSION=220400).
+fn konsole_supports_sixel(env: EnvFn) -> bool {
+    env("KONSOLE_VERSION")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .is_some_and(|v| v >= 220400)
+}
+
+pub fn detect_multiplexer(env: EnvFn) -> Option<&'static str> {
+    if has(env, "TMUX") {
+        Some("tmux")
+    } else if has(env, "ZELLIJ") {
+        Some("zellij")
+    } else if has(env, "STY") {
+        Some("screen")
+    } else {
+        None
+    }
+}
+
+pub fn detect_ssh(env: EnvFn) -> bool {
+    has(env, "SSH_CONNECTION") || has(env, "SSH_CLIENT") || has(env, "SSH_TTY")
+}
+
+pub fn detect_color(env: EnvFn, kind: TerminalKind) -> ColorSupport {
+    if has(env, "NO_COLOR") {
+        return ColorSupport::Ascii;
+    }
+    let term = env("TERM").unwrap_or_default();
+    if term == "dumb" {
+        return ColorSupport::Ascii;
+    }
+    if let Some(ct) = env("COLORTERM") {
+        if ct == "truecolor" || ct == "24bit" {
             return ColorSupport::TrueColor;
         }
     }
+    match kind {
+        TerminalKind::Kitty
+        | TerminalKind::Ghostty
+        | TerminalKind::WezTerm
+        | TerminalKind::Foot
+        | TerminalKind::Alacritty
+        | TerminalKind::Konsole
+        | TerminalKind::ITerm2
+        | TerminalKind::VsCode => return ColorSupport::TrueColor,
+        TerminalKind::AppleTerminal => return ColorSupport::Color256,
+        _ => {}
+    }
+    if term.ends_with("-direct") {
+        ColorSupport::TrueColor
+    } else if term.contains("256color") {
+        ColorSupport::Color256
+    } else if term.is_empty() {
+        ColorSupport::Ascii
+    } else {
+        ColorSupport::Color16
+    }
+}
 
-    if let Ok(term) = std::env::var("TERM") {
-        if term.contains("kitty") || term.contains("alacritty") || term.contains("wezterm") {
-            return ColorSupport::TrueColor;
-        }
-        if term.contains("256color") || term == "xterm-256color" {
-            return ColorSupport::Color256;
+/// Picks the avatar renderer.
+///
+/// Graphics are never emitted when stdout is not a terminal, and auto mode
+/// stays on text inside multiplexers (which need passthrough configuration).
+/// A forced sixel needs the cell pixel size to scale correctly; when the
+/// terminal does not report it, ghfetch falls back to text instead of drawing
+/// a distorted image.
+pub fn select_avatar_mode(
+    choice: ProtocolChoice,
+    color_override: Option<ColorSupport>,
+    caps: &Capabilities,
+) -> AvatarMode {
+    if !caps.is_tty {
+        return AvatarMode::Ascii;
+    }
+    let color = color_override.unwrap_or(caps.color);
+    let text = if color == ColorSupport::Ascii {
+        AvatarMode::Ascii
+    } else {
+        AvatarMode::Blocks(color)
+    };
+    let image_ok = |p: ImageProtocol| p != ImageProtocol::Sixel || caps.cell_px.is_some();
+    match choice {
+        ProtocolChoice::Ascii => AvatarMode::Ascii,
+        ProtocolChoice::Blocks => text,
+        ProtocolChoice::Force(p) if image_ok(p) => AvatarMode::Image(p),
+        ProtocolChoice::Force(_) => text,
+        ProtocolChoice::Auto => {
+            if caps.multiplexer.is_some() || color_override.is_some() {
+                return text;
+            }
+            match caps.kind.native_image_protocol() {
+                Some(p) if image_ok(p) => AvatarMode::Image(p),
+                _ => text,
+            }
         }
     }
+}
 
-    if std::env::var("TERM_PROGRAM").is_ok() {
-        return ColorSupport::TrueColor;
+pub fn stdout_is_tty() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal()
+}
+
+/// Columns, rows and (when reported) cell width/height in pixels.
+pub type WindowSize = (usize, usize, Option<(u16, u16)>);
+
+/// Terminal size in cells plus the cell size in pixels, from `TIOCGWINSZ`.
+#[cfg(unix)]
+pub fn window_size() -> Option<WindowSize> {
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes a `winsize` into the provided pointer; the
+    // struct is zero-initialised and lives for the duration of the call.
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+    if !ok || ws.ws_col == 0 || ws.ws_row == 0 {
+        return None;
     }
+    let cell = if ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
+        Some((ws.ws_xpixel / ws.ws_col, ws.ws_ypixel / ws.ws_row))
+    } else {
+        None
+    };
+    Some((ws.ws_col as usize, ws.ws_row as usize, cell))
+}
 
-    ColorSupport::Color256
+#[cfg(not(unix))]
+pub fn window_size() -> Option<WindowSize> {
+    terminal_size::terminal_size().map(|(w, h)| (w.0 as usize, h.0 as usize, None))
+}
+
+pub fn detect() -> Capabilities {
+    let env = |k: &str| std::env::var(k).ok();
+    let ancestors = process::ancestors(12);
+    let kind = detect_kind(&env, &ancestors);
+    let is_tty = stdout_is_tty();
+    let (cols, rows, cell_px) = if is_tty {
+        window_size().unwrap_or((80, 24, None))
+    } else {
+        let cols = env("COLUMNS").and_then(|c| c.parse().ok()).unwrap_or(80);
+        (cols, 24, None)
+    };
+    Capabilities {
+        is_tty,
+        cols,
+        rows,
+        cell_px: cell_px.filter(|&(w, h)| w > 0 && h > 0),
+        color: detect_color(&env, kind),
+        kind,
+        multiplexer: detect_multiplexer(&env),
+        ssh: detect_ssh(&env),
+    }
 }
 
 pub fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> u8 {
@@ -48,7 +379,7 @@ pub fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> u8 {
 }
 
 pub fn rgb_to_ansi16(r: u8, g: u8, b: u8) -> u8 {
-    let ansi_colors: [(u8, u8, u8); 16] = [
+    const ANSI: [(u8, u8, u8); 16] = [
         (0, 0, 0),
         (128, 0, 0),
         (0, 128, 0),
@@ -69,7 +400,7 @@ pub fn rgb_to_ansi16(r: u8, g: u8, b: u8) -> u8 {
 
     let mut best = 0u8;
     let mut best_dist = u32::MAX;
-    for (i, &(cr, cg, cb)) in ansi_colors.iter().enumerate() {
+    for (i, &(cr, cg, cb)) in ANSI.iter().enumerate() {
         let dr = r as i32 - cr as i32;
         let dg = g as i32 - cg as i32;
         let db = b as i32 - cb as i32;
@@ -87,12 +418,218 @@ pub fn luminance(r: u8, g: u8, b: u8) -> f32 {
 }
 
 pub fn ascii_char_for_luminance(lum: f32) -> char {
-    let chars = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-    let idx = ((lum / 255.0) * (chars.len() - 1) as f32).round() as usize;
-    chars[idx.min(chars.len() - 1)]
+    const CHARS: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    let idx = ((lum / 255.0) * (CHARS.len() - 1) as f32).round() as usize;
+    CHARS[idx.min(CHARS.len() - 1)]
 }
 
-#[allow(dead_code)]
-pub fn half_block_char() -> char {
-    '\u{2584}'
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    fn kind(pairs: &[(&str, &str)]) -> TerminalKind {
+        detect_kind(&env_of(pairs), &[])
+    }
+
+    fn caps(kind: TerminalKind) -> Capabilities {
+        Capabilities {
+            is_tty: true,
+            cols: 120,
+            rows: 40,
+            cell_px: Some((10, 20)),
+            color: ColorSupport::TrueColor,
+            kind,
+            multiplexer: None,
+            ssh: false,
+        }
+    }
+
+    #[test]
+    fn detects_terminals_from_environment() {
+        assert_eq!(kind(&[("TERM", "xterm-kitty")]), TerminalKind::Kitty);
+        assert_eq!(kind(&[("KITTY_WINDOW_ID", "3")]), TerminalKind::Kitty);
+        assert_eq!(kind(&[("TERM_PROGRAM", "ghostty")]), TerminalKind::Ghostty);
+        assert_eq!(kind(&[("TERM", "foot")]), TerminalKind::Foot);
+        assert_eq!(kind(&[("TERM", "foot-extra")]), TerminalKind::Foot);
+        assert_eq!(kind(&[("TERM", "alacritty")]), TerminalKind::Alacritty);
+        assert_eq!(
+            kind(&[("ALACRITTY_WINDOW_ID", "1"), ("TERM", "xterm-256color")]),
+            TerminalKind::Alacritty
+        );
+        assert_eq!(kind(&[("TERM_PROGRAM", "WezTerm")]), TerminalKind::WezTerm);
+        assert_eq!(kind(&[("TERM_PROGRAM", "iTerm.app")]), TerminalKind::ITerm2);
+        assert_eq!(
+            kind(&[("KONSOLE_VERSION", "230804")]),
+            TerminalKind::Konsole
+        );
+        assert_eq!(
+            kind(&[("KONSOLE_VERSION", "210800")]),
+            TerminalKind::Unknown
+        );
+        assert_eq!(kind(&[("TERM", "xterm-256color")]), TerminalKind::Unknown);
+    }
+
+    #[test]
+    fn falls_back_to_process_tree_when_term_is_generic() {
+        let env = env_of(&[("TERM", "xterm-256color")]);
+        let tree = vec!["zsh".to_string(), "foot".to_string()];
+        assert_eq!(detect_kind(&env, &tree), TerminalKind::Foot);
+    }
+
+    #[test]
+    fn protocols_match_real_terminal_support() {
+        // kitty and foot do not share a protocol; Alacritty has none.
+        assert_eq!(
+            TerminalKind::Kitty.native_image_protocol(),
+            Some(ImageProtocol::Kitty)
+        );
+        assert_eq!(
+            TerminalKind::Foot.native_image_protocol(),
+            Some(ImageProtocol::Sixel)
+        );
+        assert_eq!(TerminalKind::Alacritty.native_image_protocol(), None);
+        assert_eq!(
+            TerminalKind::Ghostty.native_image_protocol(),
+            Some(ImageProtocol::Kitty)
+        );
+    }
+
+    #[test]
+    fn color_detection() {
+        let k = TerminalKind::Unknown;
+        assert_eq!(
+            detect_color(&env_of(&[("COLORTERM", "truecolor")]), k),
+            ColorSupport::TrueColor
+        );
+        assert_eq!(
+            detect_color(&env_of(&[("TERM", "xterm-256color")]), k),
+            ColorSupport::Color256
+        );
+        assert_eq!(
+            detect_color(&env_of(&[("TERM", "vt100")]), k),
+            ColorSupport::Color16
+        );
+        assert_eq!(
+            detect_color(&env_of(&[("TERM", "dumb")]), k),
+            ColorSupport::Ascii
+        );
+        assert_eq!(
+            detect_color(&env_of(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]), k),
+            ColorSupport::Ascii
+        );
+        // Terminal.app advertises TERM_PROGRAM but has no truecolor.
+        assert_eq!(
+            detect_color(
+                &env_of(&[("TERM", "xterm-256color")]),
+                TerminalKind::AppleTerminal
+            ),
+            ColorSupport::Color256
+        );
+    }
+
+    #[test]
+    fn auto_selection_per_terminal() {
+        let auto = ProtocolChoice::Auto;
+        assert_eq!(
+            select_avatar_mode(auto, None, &caps(TerminalKind::Kitty)),
+            AvatarMode::Image(ImageProtocol::Kitty)
+        );
+        assert_eq!(
+            select_avatar_mode(auto, None, &caps(TerminalKind::Foot)),
+            AvatarMode::Image(ImageProtocol::Sixel)
+        );
+        assert_eq!(
+            select_avatar_mode(auto, None, &caps(TerminalKind::Alacritty)),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+    }
+
+    #[test]
+    fn fallback_chain() {
+        let auto = ProtocolChoice::Auto;
+        let mut c = caps(TerminalKind::Unknown);
+        assert_eq!(
+            select_avatar_mode(auto, None, &c),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+        c.color = ColorSupport::Color256;
+        assert_eq!(
+            select_avatar_mode(auto, None, &c),
+            AvatarMode::Blocks(ColorSupport::Color256)
+        );
+        c.color = ColorSupport::Ascii;
+        assert_eq!(select_avatar_mode(auto, None, &c), AvatarMode::Ascii);
+    }
+
+    #[test]
+    fn never_emits_graphics_without_a_tty() {
+        let mut c = caps(TerminalKind::Kitty);
+        c.is_tty = false;
+        let forced = ProtocolChoice::Force(ImageProtocol::Kitty);
+        assert_eq!(select_avatar_mode(forced, None, &c), AvatarMode::Ascii);
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Ascii
+        );
+    }
+
+    #[test]
+    fn multiplexers_and_unknown_cell_size_fall_back() {
+        let mut c = caps(TerminalKind::Kitty);
+        c.multiplexer = Some("tmux");
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+        let mut f = caps(TerminalKind::Foot);
+        f.cell_px = None;
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &f),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Force(ImageProtocol::Sixel), None, &f),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+    }
+
+    #[test]
+    fn forced_protocols_and_overrides() {
+        let c = caps(TerminalKind::Alacritty);
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Force(ImageProtocol::Iterm2), None, &c),
+            AvatarMode::Image(ImageProtocol::Iterm2)
+        );
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Ascii, None, &c),
+            AvatarMode::Ascii
+        );
+        let k = caps(TerminalKind::Kitty);
+        // An explicit color depth (e.g. --color-256) means "text avatar".
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, Some(ColorSupport::Color256), &k),
+            AvatarMode::Blocks(ColorSupport::Color256)
+        );
+    }
+
+    #[test]
+    fn parses_protocol_choice() {
+        assert_eq!(ProtocolChoice::parse("auto"), Some(ProtocolChoice::Auto));
+        assert_eq!(
+            ProtocolChoice::parse("Kitty"),
+            Some(ProtocolChoice::Force(ImageProtocol::Kitty))
+        );
+        assert_eq!(ProtocolChoice::parse("none"), Some(ProtocolChoice::Blocks));
+        assert_eq!(ProtocolChoice::parse("ascii"), Some(ProtocolChoice::Ascii));
+        assert_eq!(ProtocolChoice::parse("png"), None);
+    }
 }
