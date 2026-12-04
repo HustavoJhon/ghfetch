@@ -203,8 +203,9 @@ pub fn render_grid(
     lines
 }
 
-/// "3,052 contributions in the last year", plus streaks when they fit.
-/// Wraps instead of overflowing on narrow terminals.
+/// "3,052 contributions in the last year · streak 4d · best 9d", shortened
+/// to fit `width`: the period goes first, then the streaks move to their
+/// own line. Never truncates and never drops the streaks.
 pub fn summary(data: &ContributionData, p: &Painter, width: usize, today: NaiveDate) -> Vec<Line> {
     let gray = Style::fg(pal::GRAY);
     let number = thousands(data.total as u64);
@@ -213,21 +214,21 @@ pub fn summary(data: &ContributionData, p: &Painter, width: usize, today: NaiveD
     } else {
         "contributions"
     };
-    let rest = format!(" {} in the last year", noun);
     let (current, longest) = streaks(data, today);
-    let extra = format!(" · streak {}d · best {}d", current, longest);
-
-    let mut line = Line::styled(p, Style::fg(pal::YELLOW).bold(), &number);
-    if line.width + display_width(&rest) <= width {
-        line.push(p, gray, &rest);
-        if line.width + display_width(&extra) <= width {
-            line.push(p, gray, &extra);
+    let streak = format!("streak {}d · best {}d", current, longest);
+    let num_w = display_width(&number);
+    for rest in [
+        format!(" {} in the last year · {}", noun, streak),
+        format!(" {} · {}", noun, streak),
+    ] {
+        if num_w + display_width(&rest) <= width {
+            let mut line = Line::styled(p, Style::fg(pal::YELLOW).bold(), &number);
+            line.push(p, gray, &rest);
+            return vec![line];
         }
-        return vec![line];
     }
-    let mut lines = vec![line];
-    let text = format!("{} in the last year", noun);
-    for part in wrap(&text, width.saturating_sub(number.len() + 1).max(1)) {
+    let mut lines = vec![Line::styled(p, Style::fg(pal::YELLOW).bold(), &number)];
+    for part in wrap(noun, width.saturating_sub(num_w + 1).max(1)) {
         let last = lines.last_mut().expect("non-empty");
         if last.width + 1 + display_width(&part) <= width {
             last.pad(1);
@@ -235,6 +236,9 @@ pub fn summary(data: &ContributionData, p: &Painter, width: usize, today: NaiveD
         } else {
             lines.push(Line::styled(p, gray, &part));
         }
+    }
+    for part in wrap(&streak, width.max(1)) {
+        lines.push(Line::styled(p, gray, &part));
     }
     lines
 }
@@ -362,17 +366,22 @@ mod tests {
     }
 
     #[test]
-    fn summary_uses_real_total() {
+    fn summary_uses_real_total_and_keeps_streaks() {
         let d = year();
         let today = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
         let s = summary(&d, &Painter::plain(), 200, today);
         assert_eq!(s.len(), 1);
         assert!(s[0].text.starts_with(&thousands(d.total as u64)));
-        assert!(s[0].text.contains("streak"));
-        let narrow = summary(&d, &Painter::plain(), 40, today);
-        assert!(!narrow[0].text.contains("streak"));
-        for width in [8, 12, 16, 20] {
-            for l in summary(&d, &Painter::plain(), width, today) {
+        assert!(s[0].text.contains("in the last year") && s[0].text.contains("streak"));
+        // Narrower: the period goes, the streaks stay on the same line.
+        let mid = summary(&d, &Painter::plain(), 45, today);
+        assert_eq!(mid.len(), 1);
+        assert!(!mid[0].text.contains("last year") && mid[0].text.contains("streak"));
+        for width in [8, 12, 16, 20, 30] {
+            let lines = summary(&d, &Painter::plain(), width, today);
+            let all: String = lines.iter().map(|l| l.text.as_str()).collect();
+            assert!(all.contains("best"), "width {}: {:?}", width, all);
+            for l in &lines {
                 assert!(l.width <= width, "width {}: {:?}", width, l.text);
             }
         }
