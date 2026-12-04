@@ -16,9 +16,8 @@ username = ""
 show_avatar = true
 show_header = true          # username, name, bio, location...
 show_system_info = true
-show_profile_info = true    # GitHub stats: followers, repos, stars, languages, streak
+show_profile_info = true    # GitHub stats: followers, repos, stars, languages, joined
 show_top_repos = true
-show_contributions = true
 show_greeting = false       # "Buenos días, <name>" above the header
 
 # How the avatar is drawn:
@@ -45,7 +44,7 @@ visuals = true              # usage bars for memory and disk
 #   nerd - always (needs a Nerd Font v3 in the terminal)
 #   none - labels only
 icons = "auto"
-max_contrib_weeks = 53      # fewer are shown if the terminal is narrower
+max_contrib_weeks = 53      # weeks in `ghfetch contributions`
 max_repos = 5
 repo_descriptions = false
 

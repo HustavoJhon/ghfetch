@@ -65,7 +65,6 @@ pub struct DisplayConfig {
     /// Identity header: username, name, bio.
     pub show_header: bool,
     pub show_greeting: bool,
-    pub show_contributions: bool,
     /// GitHub statistics block (followers, repos, stars, languages...).
     pub show_profile_info: bool,
     pub show_top_repos: bool,
@@ -96,7 +95,6 @@ impl Default for DisplayConfig {
             show_system_info: true,
             show_header: true,
             show_greeting: false,
-            show_contributions: true,
             show_profile_info: true,
             show_top_repos: true,
             max_repos: 5,

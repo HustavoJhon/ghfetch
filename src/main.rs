@@ -52,8 +52,9 @@ struct Cli {
     #[arg(long)]
     no_header: bool,
 
-    /// Hide the contribution calendar
-    #[arg(long)]
+    /// No effect: the calendar moved to `ghfetch contributions` (kept so old
+    /// scripts and aliases keep working)
+    #[arg(long, hide = true)]
     no_contributions: bool,
 
     /// Hide GitHub statistics
@@ -68,7 +69,7 @@ struct Cli {
     #[arg(short = 'w', long)]
     avatar_width: Option<usize>,
 
-    /// Maximum weeks in the contribution calendar
+    /// Maximum weeks shown by `ghfetch contributions`
     #[arg(short, long, global = true)]
     max_weeks: Option<usize>,
 
@@ -233,9 +234,6 @@ fn apply_flags(cli: &Cli, config: &mut config::Config) {
     if cli.no_header {
         d.show_header = false;
     }
-    if cli.no_contributions {
-        d.show_contributions = false;
-    }
     if cli.no_profile {
         d.show_profile_info = false;
     }
@@ -332,7 +330,6 @@ fn wanted(config: &config::Config) -> fetch::Wanted {
     fetch::Wanted {
         avatar: d.show_avatar,
         repos: d.show_top_repos || d.show_profile_info,
-        contributions: d.show_contributions || d.show_profile_info,
     }
 }
 
@@ -779,7 +776,6 @@ fn main() {
         system: system.as_ref(),
         profile: remote.profile.as_ref(),
         repos: remote.repos.as_deref(),
-        contributions: remote.contributions.as_ref(),
         has_avatar: remote.avatar.is_some(),
         remote_note: remote.profile.is_none().then_some(if cli.startup {
             "Fetching GitHub data in the background; it will show up in your next terminal."
@@ -793,7 +789,6 @@ fn main() {
         painter,
         cell_aspect: caps.cell_aspect(),
         fit_height: cli.startup,
-        today: chrono::Local::now().date_naive(),
     };
     let output = renderer::render(&input, &frame, &mut make_avatar);
     write_out(&output, drew_image);

@@ -1,26 +1,21 @@
-//! Responsive layout. Columns keep their natural width; nothing stretches
-//! to fill the terminal and nothing is truncated (long values wrap).
+//! Responsive dashboard layout. Columns keep their natural width; nothing
+//! stretches to fill the terminal and nothing is truncated (long values
+//! wrap). The contribution calendar lives in `ghfetch contributions`.
 //!
 //! ```text
 //! wide      [avatar]  identity
-//!                     System ──   GitHub ──      Contributions ...
-//!                     ...         Repositories   ▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪
-//!
-//! large     [avatar]  identity
-//!                     System ──   GitHub ── / Repositories ──
-//!                     Contributions (under the columns)
+//!                     System ──   GitHub ──
+//!                     ...         Repositories ──
 //!
 //! medium    [avatar]  identity          (small avatar)
-//!           System ──   GitHub ── / Repositories ── (full width)
-//!           Contributions
+//!           System ──   GitHub ── / REPOSITORIES ── (full width)
 //!
 //! narrow    identity, then one stacked column (no avatar)
 //! ```
 
 use crate::avatar::{self, AvatarArt};
 use crate::config::Config;
-use crate::contributions;
-use crate::github::{ContributionData, GitHubProfile, RepoInfo};
+use crate::github::{GitHubProfile, RepoInfo};
 use crate::icons;
 use crate::system::{self, SystemInfo};
 use crate::theme::{display_width, pal, thousands, wrap, Line, Painter, Rgb, Style};
@@ -40,6 +35,8 @@ const MIN_AVATAR_ROWS: usize = 6;
 const MAX_AVATAR_ROWS: usize = 12;
 /// Smallest avatar worth shrinking to in order to get two info columns.
 const MIN_TWO_COL_AVATAR_ROWS: usize = 8;
+/// Cells after an icon.
+const ICON_GAP: usize = 1;
 /// Usage bar length, in cells.
 const BAR: usize = 8;
 
@@ -59,7 +56,6 @@ pub struct Frame {
     pub cell_aspect: f64,
     /// Drop optional sections that would not fit vertically (startup mode).
     pub fit_height: bool,
-    pub today: NaiveDate,
 }
 
 pub struct Input<'a> {
@@ -68,7 +64,6 @@ pub struct Input<'a> {
     pub system: Option<&'a SystemInfo>,
     pub profile: Option<&'a GitHubProfile>,
     pub repos: Option<&'a [RepoInfo]>,
-    pub contributions: Option<&'a ContributionData>,
     /// Whether an avatar can be produced at all.
     pub has_avatar: bool,
     /// Shown when GitHub data is unavailable (e.g. first offline start).
@@ -83,17 +78,19 @@ pub fn render(
     make_avatar: &mut dyn FnMut(usize, usize) -> Option<AvatarBlock>,
 ) -> String {
     let inner = frame.cols.max(20) - MARGIN * 2;
-    let want_calendar = input.config.display.show_contributions && input.contributions.is_some();
-
-    let mut plan = layout(input, frame, inner, want_calendar, true);
-    if frame.fit_height && plan.calendar && plan.height() + 2 > frame.rows {
-        plan = layout(input, frame, inner, false, true);
+    let mut repos = true;
+    let mut plan = layout(input, frame, inner, repos, true);
+    // At startup, drop the repository list rather than scroll the prompt
+    // out of view.
+    if frame.fit_height && plan.height() + 2 > frame.rows {
+        repos = false;
+        plan = layout(input, frame, inner, repos, true);
     }
     let avatar = plan
         .avatar
         .and_then(|(c, r)| make_avatar(c, r).map(|a| (a, c)));
     if plan.avatar.is_some() && avatar.is_none() {
-        plan = layout(input, frame, inner, plan.calendar, false);
+        plan = layout(input, frame, inner, repos, false);
     }
     compose(&plan, avatar)
 }
@@ -103,10 +100,8 @@ struct Plan {
     /// Avatar box (cols, rows), drawn left of `info`.
     avatar: Option<(usize, usize)>,
     info: Vec<Line>,
-    /// Full-width lines under the avatar block (a calendar that did not fit
-    /// next to the avatar).
+    /// Full-width lines under the avatar block (header layout).
     below: Vec<Line>,
-    calendar: bool,
 }
 
 impl Plan {
@@ -124,10 +119,10 @@ impl Plan {
     }
 }
 
-fn layout(input: &Input, frame: &Frame, inner: usize, calendar: bool, avatar_ok: bool) -> Plan {
+fn layout(input: &Input, frame: &Frame, inner: usize, repos: bool, avatar_ok: bool) -> Plan {
     let cfg = &input.config.display;
     let p = &frame.painter;
-    let sections = build_sections(input, frame.today, calendar);
+    let sections = build_sections(input, repos);
     let nat = Natural::of(&sections, p, input.config);
     let top_at = |w: usize| top_block(input, p, &sections, &nat, w);
 
@@ -136,93 +131,19 @@ fn layout(input: &Input, frame: &Frame, inner: usize, calendar: bool, avatar_ok:
     } else {
         None
     };
-    // Header mode: when the columns cannot sit side by side next to the
-    // avatar, a small avatar goes next to the identity only and everything
-    // else uses the full width below it.
+    // Header layout: when the columns cannot sit side by side next to the
+    // avatar, a small avatar goes next to the identity only and the columns
+    // use the full width below it.
     if let Some((c, _)) = avatar {
         if !s_empty(&sections) && !nat.side_by_side(inner - c - GAP) {
-            return header_layout(input, frame, inner, &sections, &nat, calendar);
+            return header_layout(input, frame, inner, &sections, &nat);
         }
     }
     let info_w = avatar.map_or(inner, |(c, _)| inner - c - GAP);
-    let full_weeks = input
-        .contributions
-        .map_or(0, |d| cfg.max_contrib_weeks.max(1).min(d.weeks.len()));
-
-    // Wide terminals: the calendar becomes a third column, if it keeps
-    // every week there.
-    let used = nat.left + COL_GAP + nat.right + COL_GAP;
-    let third = match (calendar, input.contributions) {
-        (true, Some(data))
-            if nat.left > 0
-                && nat.right > 0
-                && info_w > used
-                && contributions::weeks_that_fit(info_w - used) >= full_weeks =>
-        {
-            Some(build_contributions(
-                data,
-                p,
-                info_w - used,
-                input.config,
-                frame.today,
-            ))
-            .filter(|c| !c.is_empty())
-        }
-        _ => None,
-    };
-    if let Some(cal) = third {
-        let mut info = top_at(info_w);
-        // The columns start after the identity lines and their blank line.
-        let start = if cfg.show_header {
-            identity(input, p, info_w.max(16)).len() + 1
-        } else {
-            0
-        };
-        for (i, line) in cal.iter().enumerate() {
-            match info.get_mut(start + i) {
-                Some(l) => {
-                    l.pad_to(used);
-                    l.append(line);
-                }
-                None => {
-                    let mut l = Line::new();
-                    l.pad(used);
-                    l.append(line);
-                    info.push(l);
-                }
-            }
-        }
-        return Plan {
-            avatar,
-            info,
-            below: Vec::new(),
-            calendar: true,
-        };
-    }
-
-    let mut info = top_at(info_w);
-    let mut below = Vec::new();
-    let mut shown = false;
-    if let (true, Some(data)) = (calendar, input.contributions) {
-        // Next to the avatar only if no week is lost by doing so.
-        let beside = avatar.is_none() || contributions::weeks_that_fit(info_w) >= full_weeks;
-        let w = if beside { info_w } else { inner };
-        let cal = build_contributions(data, p, w, input.config, frame.today);
-        shown = !cal.is_empty();
-        if beside {
-            if shown && !info.is_empty() {
-                info.push(Line::new());
-            }
-            info.extend(cal);
-        } else {
-            below = cal;
-        }
-    }
     Plan {
         avatar,
-        info,
-        below,
-        calendar: shown,
+        info: top_at(info_w),
+        below: Vec::new(),
     }
 }
 
@@ -236,7 +157,6 @@ fn header_layout(
     inner: usize,
     sections: &Sections,
     nat: &Natural,
-    calendar: bool,
 ) -> Plan {
     let p = &frame.painter;
     let cfg = &input.config.display;
@@ -259,22 +179,10 @@ fn header_layout(
             (avatar::cols_for_rows(rows, aspect), rows)
         }
     };
-    let info = ident(cols);
-    let mut below = columns(sections, p, input.config, nat, inner);
-    let mut shown = false;
-    if let (true, Some(data)) = (calendar, input.contributions) {
-        let cal = build_contributions(data, p, inner, input.config, frame.today);
-        shown = !cal.is_empty();
-        if shown && !below.is_empty() {
-            below.push(Line::new());
-        }
-        below.extend(cal);
-    }
     Plan {
         avatar: Some((cols, rows)),
-        info,
-        below,
-        calendar: shown,
+        info: ident(cols),
+        below: columns(sections, p, input.config, nat, inner),
     }
 }
 
@@ -392,7 +300,7 @@ struct Sections {
     right: Vec<Section>,
 }
 
-fn build_sections(input: &Input, today: NaiveDate, calendar: bool) -> Sections {
+fn build_sections(input: &Input, repos: bool) -> Sections {
     let cfg = &input.config.display;
     let left = match (cfg.show_system_info, input.system) {
         (true, Some(s)) => system_section(s, input.config),
@@ -401,7 +309,7 @@ fn build_sections(input: &Input, today: NaiveDate, calendar: bool) -> Sections {
     let mut right = Vec::new();
     if cfg.show_profile_info {
         if let Some(profile) = input.profile {
-            right.push(github_section(profile, input, today, calendar));
+            right.push(github_section(profile, input));
         } else if let Some(note) = input.remote_note {
             right.push(Section {
                 title: "GitHub",
@@ -411,7 +319,7 @@ fn build_sections(input: &Input, today: NaiveDate, calendar: bool) -> Sections {
             });
         }
     }
-    if cfg.show_top_repos {
+    if cfg.show_top_repos && repos {
         if let Some(repos) = input.repos.filter(|r| !r.is_empty()) {
             right.push(repos_section(repos, input.config));
         }
@@ -640,7 +548,7 @@ fn heading(s: &Section, p: &Painter, width: usize, config: &Config) -> Line {
     let mut l = Line::new();
     if config.display.nerd_font_icons {
         l.push(p, style, &icon_for(config, s.icon));
-        l.pad(1);
+        l.pad(ICON_GAP);
     }
     l.push(p, style, s.title);
     let rule = width.saturating_sub(l.width + 1);
@@ -681,7 +589,7 @@ fn label_width(s: &Section, icons: bool) -> usize {
             _ => None,
         })
         .max()
-        .map_or(0, |w| w + if icons { 2 } else { 0 } + 2)
+        .map_or(0, |w| w + if icons { 1 + ICON_GAP } else { 0 } + 2)
 }
 
 /// Widest repository name and star count in a section.
@@ -704,7 +612,7 @@ fn natural_width(s: &Section, p: &Painter, config: &Config, bars: bool) -> usize
     let label_w = label_width(s, icons);
     let (name_w, stars_w) = repo_widths(s);
     let show_bars = bars && config.display.visuals && p.has_color();
-    let head = display_width(s.title) + if icons { 2 } else { 0 } + 4;
+    let head = display_width(s.title) + if icons { 1 + ICON_GAP } else { 0 } + 4;
     s.rows
         .iter()
         .map(|r| match r {
@@ -745,7 +653,7 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                 let mut first = Line::new();
                 if icons {
                     first.push(p, label_style, &icon_for(config, icon));
-                    first.pad(1);
+                    first.pad(ICON_GAP);
                 }
                 first.push(p, label_style, label);
                 first.pad_to(label_w);
@@ -927,14 +835,8 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
     }]
 }
 
-/// GitHub stats. The streak is listed here only when the calendar (which
-/// shows it in its heading) is not displayed.
-fn github_section(
-    profile: &GitHubProfile,
-    input: &Input,
-    today: NaiveDate,
-    calendar: bool,
-) -> Section {
+/// Followers, repositories, stars, languages and join date.
+fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
     let cfg = &input.config.profile;
     let fg = Style::fg(pal::FG);
     let gray = Style::fg(pal::GRAY);
@@ -998,18 +900,6 @@ fn github_section(
             });
         }
     }
-    if let Some(c) = input.contributions.filter(|_| !calendar) {
-        let (current, longest) = contributions::streaks(c, today);
-        rows.push(Row::Kv {
-            label: "Streak",
-            icon: "streak",
-            value: vec![
-                (format!("{} days", current), fg),
-                (format!(" · best {}", longest), gray),
-            ],
-            bar: None,
-        });
-    }
     if cfg.show_created_at {
         if let Some(joined) = profile.created_at.as_deref().and_then(format_joined) {
             rows.push(Row::kv("Joined", "joined", joined));
@@ -1043,41 +933,6 @@ fn repos_section(repos: &[RepoInfo], config: &Config) -> Section {
         accent: pal::PURPLE,
         rows,
     }
-}
-
-fn build_contributions(
-    data: &ContributionData,
-    p: &Painter,
-    width: usize,
-    config: &Config,
-    today: NaiveDate,
-) -> Vec<Line> {
-    let grid = contributions::render_grid(data, p, width, config.display.max_contrib_weeks);
-    if grid.is_empty() {
-        return grid;
-    }
-    // "Contributions  3,052 contributions · streak 4d · best 9d" on one line
-    // when it fits; the summary goes below the title otherwise.
-    let title = Style::fg(pal::GREEN).bold();
-    let mut head = Line::new();
-    if config.display.nerd_font_icons {
-        head.push(p, title, &icon_for(config, "contributions"));
-        head.pad(1);
-    }
-    head.push(p, title, "Contributions");
-    let room = width.saturating_sub(head.width + 2);
-    let inline = contributions::summary(data, p, room, today);
-    let mut lines = Vec::with_capacity(grid.len() + 2);
-    if inline.len() == 1 {
-        head.pad(2);
-        head.append(&inline[0]);
-        lines.push(head);
-    } else {
-        lines.push(head);
-        lines.extend(contributions::summary(data, p, width, today));
-    }
-    lines.extend(grid);
-    lines
 }
 
 /// Most common primary languages across the user's own repositories.
@@ -1119,7 +974,6 @@ fn format_joined(created_at: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::{ContributionDay, ContributionWeek};
     use crate::terminal::ColorSupport;
 
     fn profile() -> GitHubProfile {
@@ -1187,25 +1041,6 @@ mod tests {
         }
     }
 
-    fn contributions() -> ContributionData {
-        let start = NaiveDate::from_ymd_opt(2024, 12, 1).unwrap();
-        let mut weeks = Vec::new();
-        for w in 0..53 {
-            let days = (0..7)
-                .map(|d| {
-                    let date = start + chrono::Duration::days(w * 7 + d);
-                    ContributionDay {
-                        date: date.format("%Y-%m-%d").to_string(),
-                        count: ((w + d) % 5) as u32,
-                        level: ((w + d) % 5) as u8,
-                    }
-                })
-                .collect();
-            weeks.push(ContributionWeek { days });
-        }
-        ContributionData { weeks, total: 777 }
-    }
-
     fn frame(cols: usize, rows: usize, painter: Painter) -> Frame {
         Frame {
             cols,
@@ -1213,20 +1048,18 @@ mod tests {
             painter,
             cell_aspect: 2.0,
             fit_height: false,
-            today: NaiveDate::from_ymd_opt(2025, 12, 1).unwrap(),
         }
     }
 
     fn render_at(cols: usize, rows: usize, painter: Painter, with_avatar: bool) -> String {
         let cfg = Config::default();
-        let (prof, rep, sys, con) = (profile(), repos(), system(), contributions());
+        let (prof, rep, sys) = (profile(), repos(), system());
         let input = Input {
             config: &cfg,
             username: "fallback",
             system: Some(&sys),
             profile: Some(&prof),
             repos: Some(&rep),
-            contributions: Some(&con),
             has_avatar: with_avatar,
             remote_note: None,
         };
@@ -1267,14 +1100,12 @@ mod tests {
         rep[0].name = "sentri".into();
         let mut sys = system();
         sys.cpu = "AMD Ryzen 5 3600 (12)".into();
-        let con = contributions();
         let input = Input {
             config: &cfg,
             username: "octocat",
             system: Some(&sys),
             profile: Some(&prof),
             repos: Some(&rep),
-            contributions: Some(&con),
             has_avatar: true,
             remote_note: None,
         };
@@ -1325,16 +1156,14 @@ mod tests {
 
     #[test]
     fn layout_adapts_to_width() {
-        // Wide: avatar, two columns and the calendar as a third column.
-        let wide = render_typical(220, 50);
-        let sys_line = wide.lines().find(|l| l.contains("System")).unwrap();
-        assert!(sys_line.starts_with(" #"), "{}", sys_line);
-        assert!(sys_line.contains("GitHub") && sys_line.contains("Contributions"));
-        // Large: avatar beside two columns, calendar under them.
-        let large = render_typical(120, 50);
-        let sys_line = large.lines().find(|l| l.contains("System")).unwrap();
-        assert!(sys_line.starts_with(" #") && sys_line.contains("GitHub"));
-        assert!(!sys_line.contains("Contributions"));
+        // Wide and large: avatar beside the System and GitHub columns.
+        for cols in [220, 120] {
+            let out = render_typical(cols, 50);
+            let sys_line = out.lines().find(|l| l.contains("System")).unwrap();
+            assert!(sys_line.starts_with(" #"), "{}: {}", cols, sys_line);
+            assert!(sys_line.contains("GitHub"));
+            assert!(out.contains("Repositories"));
+        }
         // Medium: small avatar beside the identity, columns below it.
         let mid = render_typical(80, 50);
         let avatar_rows = mid.lines().filter(|l| l.starts_with(" #")).count();
@@ -1350,14 +1179,22 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_has_no_contribution_calendar() {
+        for cols in [50, 80, 120, 220] {
+            let out = render_typical(cols, 50);
+            assert!(!out.to_lowercase().contains("contribution"), "{}", cols);
+            assert!(!out.contains('▪') && !out.contains('■'));
+        }
+    }
+
+    #[test]
     fn layout_is_compact() {
-        // Wide terminals fit everything in roughly the avatar block height.
-        let wide = render_typical(220, 50).lines().count();
-        assert!(wide <= 22, "{} rows", wide);
+        // Wide: identity + the tallest column, next to the avatar.
+        let wide = render_typical(220, 50);
+        assert!(wide.lines().count() <= 20, "{} rows", wide.lines().count());
         // Columns keep their natural width instead of stretching.
-        let out = render_typical(220, 50);
-        let max = out.lines().map(display_width).max().unwrap();
-        assert!(max < 200, "{}", max);
+        let max = wide.lines().map(display_width).max().unwrap();
+        assert!(max < 140, "{}", max);
     }
 
     #[test]
@@ -1379,32 +1216,30 @@ mod tests {
     fn plain_painter_emits_no_escapes() {
         let out = render_at(120, 50, Painter::plain(), true);
         assert!(!out.contains('\x1b'));
-        assert!(out.contains("Contributions"));
-        assert!(out.contains("777 contributions in the last year"));
+        assert!(out.contains("System") && out.contains("Repositories"));
     }
 
     #[test]
-    fn fit_height_drops_contributions_on_short_terminals() {
+    fn fit_height_drops_repositories_on_short_terminals() {
+        let mut f = frame(100, 16, Painter::plain());
+        f.fit_height = true;
         let cfg = Config::default();
-        let (sys, con) = (system(), contributions());
+        let (prof, rep, mut sys) = (profile(), repos(), system());
+        sys.cpu = "AMD Ryzen 5 3600 (12)".into();
         let input = Input {
             config: &cfg,
             username: "u",
             system: Some(&sys),
-            profile: None,
-            repos: None,
-            contributions: Some(&con),
+            profile: Some(&prof),
+            repos: Some(&rep),
             has_avatar: false,
-            remote_note: Some("loading"),
+            remote_note: None,
         };
-        let mut f = frame(100, 18, Painter::plain());
-        f.fit_height = true;
         let out = render(&input, &f, &mut |_, _| None);
-        assert!(!out.contains("Contributions"));
-        assert!(out.contains("loading"));
+        assert!(!out.contains("Repositories") && out.contains("GitHub"));
         f.rows = 60;
         let out = render(&input, &f, &mut |_, _| None);
-        assert!(out.contains("Contributions"));
+        assert!(out.contains("Repositories"));
     }
 
     #[test]
@@ -1417,7 +1252,6 @@ mod tests {
             system: Some(&sys),
             profile: None,
             repos: None,
-            contributions: None,
             has_avatar: true,
             remote_note: None,
         };
