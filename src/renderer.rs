@@ -1,17 +1,21 @@
-//! Responsive layout.
+//! Responsive layout. Columns keep their natural width; nothing stretches
+//! to fill the terminal and nothing is truncated (long values wrap).
 //!
 //! ```text
-//!  ┌────────┐   username · Name
-//!  │ avatar │   bio
-//!  │        │   System ─────────────   GitHub ──────────────
-//!  │        │   OS      Arch Linux     Followers 12 · 8 following
-//!  └────────┘   ...                    Repositories ────────
-//!  Contributions ──────────────────────────────────────────────
-//!  calendar
-//! ```
+//! wide      [avatar]  identity
+//!                     System ──   GitHub ──      Contributions ...
+//!                     ...         Repositories   ▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪
 //!
-//! Width decides between two info columns, one column, or no avatar at all;
-//! nothing is truncated: long values wrap under their own column instead.
+//! large     [avatar]  identity
+//!                     System ──   GitHub ── / Repositories ──
+//!                     Contributions (under the columns)
+//!
+//! medium    [avatar]  identity          (small avatar)
+//!           System ──   GitHub ── / Repositories ── (full width)
+//!           Contributions
+//!
+//! narrow    identity, then one stacked column (no avatar)
+//! ```
 
 use crate::avatar::{self, AvatarArt};
 use crate::config::Config;
@@ -27,14 +31,17 @@ const MARGIN: usize = 1;
 const GAP: usize = 3;
 /// Space between the two info columns.
 const COL_GAP: usize = 4;
-/// Narrowest useful info column.
-const MIN_COL: usize = 34;
-/// Below this width the avatar is dropped.
-const MIN_WIDTH_FOR_AVATAR: usize = MIN_COL + GAP + 14 + MARGIN * 2;
+/// Narrowest column worth splitting the info area into.
+const MIN_COL: usize = 30;
+/// Narrowest info area worth keeping the avatar for.
+const MIN_INFO: usize = 34;
 const MIN_AVATAR_ROWS: usize = 6;
-const MAX_AVATAR_COLS: usize = 44;
+/// The avatar matches the height of the identity and sections, up to this.
+const MAX_AVATAR_ROWS: usize = 12;
 /// Smallest avatar worth shrinking to in order to get two info columns.
-const MIN_TWO_COL_AVATAR: usize = 20;
+const MIN_TWO_COL_AVATAR_ROWS: usize = 8;
+/// Usage bar length, in cells.
+const BAR: usize = 8;
 
 /// How the avatar ends up on screen.
 pub enum AvatarBlock {
@@ -69,81 +76,256 @@ pub struct Input<'a> {
 }
 
 /// Lays everything out and returns the final text. `make_avatar(cols, rows)`
-/// is called once the avatar box is known.
+/// is called once, after the avatar box is known.
 pub fn render(
     input: &Input,
     frame: &Frame,
     make_avatar: &mut dyn FnMut(usize, usize) -> Option<AvatarBlock>,
 ) -> String {
-    let p = &frame.painter;
-    let width = frame.cols.max(20);
+    let inner = frame.cols.max(20) - MARGIN * 2;
+    let want_calendar = input.config.display.show_contributions && input.contributions.is_some();
+
+    let mut plan = layout(input, frame, inner, want_calendar, true);
+    if frame.fit_height && plan.calendar && plan.height() + 2 > frame.rows {
+        plan = layout(input, frame, inner, false, true);
+    }
+    let avatar = plan
+        .avatar
+        .and_then(|(c, r)| make_avatar(c, r).map(|a| (a, c)));
+    if plan.avatar.is_some() && avatar.is_none() {
+        plan = layout(input, frame, inner, plan.calendar, false);
+    }
+    compose(&plan, avatar)
+}
+
+/// Everything decided before drawing.
+struct Plan {
+    /// Avatar box (cols, rows), drawn left of `info`.
+    avatar: Option<(usize, usize)>,
+    info: Vec<Line>,
+    /// Full-width lines under the avatar block (a calendar that did not fit
+    /// next to the avatar).
+    below: Vec<Line>,
+    calendar: bool,
+}
+
+impl Plan {
+    fn block_rows(&self) -> usize {
+        self.avatar.map_or(0, |a| a.1).max(self.info.len())
+    }
+
+    fn height(&self) -> usize {
+        self.block_rows()
+            + if self.below.is_empty() {
+                0
+            } else {
+                1 + self.below.len()
+            }
+    }
+}
+
+fn layout(input: &Input, frame: &Frame, inner: usize, calendar: bool, avatar_ok: bool) -> Plan {
     let cfg = &input.config.display;
+    let p = &frame.painter;
+    let sections = build_sections(input, frame.today, calendar);
+    let nat = Natural::of(&sections, p, input.config);
+    let top_at = |w: usize| top_block(input, p, &sections, &nat, w);
 
-    // --- avatar box + info column ------------------------------------
-    let mut avatar_box: Option<(usize, usize)> = None;
-    let mut info = build_info(input, frame, width.saturating_sub(MARGIN * 2));
-
-    if input.has_avatar && cfg.show_avatar && width >= MIN_WIDTH_FOR_AVATAR {
-        // Prefer a slightly smaller avatar if that buys two info columns,
-        // which keeps the whole block shorter.
-        let room = width - MARGIN * 2 - GAP;
-        let two_col_room = room.saturating_sub(MIN_COL * 2 + COL_GAP);
-        let max_cols = if two_col_room >= MIN_TWO_COL_AVATAR {
-            two_col_room
-        } else {
-            room - MIN_COL
-        }
-        .min(MAX_AVATAR_COLS);
-        let max_rows = frame.rows.saturating_sub(2).max(MIN_AVATAR_ROWS);
-        let (cols, rows) = match cfg.avatar_width {
-            Some(w) => {
-                let cols = w.clamp(4, max_cols);
-                (cols, avatar::rows_for_cols(cols, frame.cell_aspect))
-            }
-            None => {
-                // First guess at the widest box, then match the info height.
-                let guess = build_info(input, frame, width - MARGIN * 2 - GAP - max_cols);
-                let rows_cap = avatar::rows_for_cols(max_cols, frame.cell_aspect);
-                let rows = guess
-                    .len()
-                    .clamp(MIN_AVATAR_ROWS, rows_cap.min(max_rows).max(MIN_AVATAR_ROWS));
-                let cols = avatar::cols_for_rows(rows, frame.cell_aspect).min(max_cols);
-                (cols, rows)
-            }
-        };
-        if cols >= 4 && rows >= 2 {
-            avatar_box = Some((cols, rows));
-            info = build_info(input, frame, width - MARGIN * 2 - GAP - cols);
-        }
-    }
-
-    let avatar = avatar_box.and_then(|(c, r)| make_avatar(c, r).map(|a| (a, c, r)));
-    if avatar_box.is_some() && avatar.is_none() {
-        info = build_info(input, frame, width.saturating_sub(MARGIN * 2));
-    }
-
-    // --- contributions ------------------------------------------------
-    let mut contrib = match (cfg.show_contributions, input.contributions) {
-        (true, Some(c)) => {
-            build_contributions(c, p, width - MARGIN * 2, cfg.max_contrib_weeks, frame.today)
-        }
-        _ => Vec::new(),
+    let avatar = if avatar_ok && input.has_avatar && cfg.show_avatar {
+        avatar_box(input.config, frame, inner, &nat, &top_at)
+    } else {
+        None
     };
+    // Header mode: when the columns cannot sit side by side next to the
+    // avatar, a small avatar goes next to the identity only and everything
+    // else uses the full width below it.
+    if let Some((c, _)) = avatar {
+        if !s_empty(&sections) && !nat.side_by_side(inner - c - GAP) {
+            return header_layout(input, frame, inner, &sections, &nat, calendar);
+        }
+    }
+    let info_w = avatar.map_or(inner, |(c, _)| inner - c - GAP);
+    let full_weeks = input
+        .contributions
+        .map_or(0, |d| cfg.max_contrib_weeks.max(1).min(d.weeks.len()));
 
-    let avatar_rows = avatar.as_ref().map(|a| a.2).unwrap_or(0);
-    let block_rows = avatar_rows.max(info.len());
-    if frame.fit_height && block_rows + 1 + contrib.len() + 2 > frame.rows {
-        contrib.clear();
+    // Wide terminals: the calendar becomes a third column, if it keeps
+    // every week there.
+    let used = nat.left + COL_GAP + nat.right + COL_GAP;
+    let third = match (calendar, input.contributions) {
+        (true, Some(data))
+            if nat.left > 0
+                && nat.right > 0
+                && info_w > used
+                && contributions::weeks_that_fit(info_w - used) >= full_weeks =>
+        {
+            Some(build_contributions(
+                data,
+                p,
+                info_w - used,
+                input.config,
+                frame.today,
+            ))
+            .filter(|c| !c.is_empty())
+        }
+        _ => None,
+    };
+    if let Some(cal) = third {
+        let mut info = top_at(info_w);
+        // The columns start after the identity lines and their blank line.
+        let start = if cfg.show_header {
+            identity(input, p, info_w.max(16)).len() + 1
+        } else {
+            0
+        };
+        for (i, line) in cal.iter().enumerate() {
+            match info.get_mut(start + i) {
+                Some(l) => {
+                    l.pad_to(used);
+                    l.append(line);
+                }
+                None => {
+                    let mut l = Line::new();
+                    l.pad(used);
+                    l.append(line);
+                    info.push(l);
+                }
+            }
+        }
+        return Plan {
+            avatar,
+            info,
+            below: Vec::new(),
+            calendar: true,
+        };
     }
 
-    // --- compose ------------------------------------------------------
-    let mut out = String::with_capacity(4096 + block_rows * 256);
+    let mut info = top_at(info_w);
+    let mut below = Vec::new();
+    let mut shown = false;
+    if let (true, Some(data)) = (calendar, input.contributions) {
+        // Next to the avatar only if no week is lost by doing so.
+        let beside = avatar.is_none() || contributions::weeks_that_fit(info_w) >= full_weeks;
+        let w = if beside { info_w } else { inner };
+        let cal = build_contributions(data, p, w, input.config, frame.today);
+        shown = !cal.is_empty();
+        if beside {
+            if shown && !info.is_empty() {
+                info.push(Line::new());
+            }
+            info.extend(cal);
+        } else {
+            below = cal;
+        }
+    }
+    Plan {
+        avatar,
+        info,
+        below,
+        calendar: shown,
+    }
+}
+
+fn s_empty(s: &Sections) -> bool {
+    s.left.is_empty() || s.right.is_empty()
+}
+
+fn header_layout(
+    input: &Input,
+    frame: &Frame,
+    inner: usize,
+    sections: &Sections,
+    nat: &Natural,
+    calendar: bool,
+) -> Plan {
+    let p = &frame.painter;
+    let cfg = &input.config.display;
+    let aspect = frame.cell_aspect;
+    let ident = |cols: usize| {
+        if cfg.show_header {
+            identity(input, p, inner.saturating_sub(cols + GAP).max(16))
+        } else {
+            Vec::new()
+        }
+    };
+    let (cols, rows) = match cfg.avatar_width {
+        Some(w) => {
+            let cols = w.clamp(4, inner.saturating_sub(GAP + 16).max(4));
+            (cols, avatar::rows_for_cols(cols, aspect))
+        }
+        None => {
+            let guess = ident(avatar::cols_for_rows(MIN_TWO_COL_AVATAR_ROWS, aspect)).len();
+            let rows = guess.clamp(MIN_AVATAR_ROWS, MIN_TWO_COL_AVATAR_ROWS);
+            (avatar::cols_for_rows(rows, aspect), rows)
+        }
+    };
+    let info = ident(cols);
+    let mut below = columns(sections, p, input.config, nat, inner);
+    let mut shown = false;
+    if let (true, Some(data)) = (calendar, input.contributions) {
+        let cal = build_contributions(data, p, inner, input.config, frame.today);
+        shown = !cal.is_empty();
+        if shown && !below.is_empty() {
+            below.push(Line::new());
+        }
+        below.extend(cal);
+    }
+    Plan {
+        avatar: Some((cols, rows)),
+        info,
+        below,
+        calendar: shown,
+    }
+}
+
+/// Picks the avatar box: as tall as the identity + sections block (capped),
+/// smaller when that buys two side-by-side columns, none when too narrow.
+fn avatar_box(
+    config: &Config,
+    frame: &Frame,
+    inner: usize,
+    nat: &Natural,
+    top_at: &dyn Fn(usize) -> Vec<Line>,
+) -> Option<(usize, usize)> {
+    let aspect = frame.cell_aspect;
+    let cols_of = |rows: usize| avatar::cols_for_rows(rows, aspect);
+    let fits = |cols: usize| inner >= cols + GAP + MIN_INFO;
+    if let Some(w) = config.display.avatar_width {
+        let max_cols = inner.checked_sub(GAP + MIN_INFO)?;
+        let cols = w.clamp(4, max_cols.max(4));
+        return fits(cols).then(|| (cols, avatar::rows_for_cols(cols, aspect)));
+    }
+    let max_rows = MAX_AVATAR_ROWS
+        .min(frame.rows.saturating_sub(2))
+        .max(MIN_AVATAR_ROWS);
+    let guess_w = inner.saturating_sub(cols_of(max_rows) + GAP).max(MIN_INFO);
+    let mut rows = top_at(guess_w).len().clamp(MIN_AVATAR_ROWS, max_rows);
+    while rows > MIN_AVATAR_ROWS && !fits(cols_of(rows)) {
+        rows -= 1;
+    }
+    if !fits(cols_of(rows)) {
+        return None;
+    }
+    if !nat.side_by_side(inner - cols_of(rows) - GAP) {
+        if let Some(r) = (MIN_TWO_COL_AVATAR_ROWS..rows)
+            .rev()
+            .find(|&r| nat.side_by_side(inner - cols_of(r) - GAP))
+        {
+            rows = r;
+        }
+    }
+    Some((cols_of(rows), rows))
+}
+
+/// Writes the plan out. Images are drawn into rows reserved beforehand, so
+/// drawing never scrolls the screen underneath them.
+fn compose(plan: &Plan, avatar: Option<(AvatarBlock, usize)>) -> String {
+    let block_rows = plan.block_rows();
+    let mut out = String::with_capacity(4096 + plan.height() * 256);
     out.push('\n');
     let margin = " ".repeat(MARGIN);
     match &avatar {
-        Some((AvatarBlock::Image { escape }, cols, _)) => {
-            // Reserve the rows first so drawing never scrolls the screen
-            // under the image, then draw it from a saved cursor position.
+        Some((AvatarBlock::Image { escape }, cols)) => {
             for _ in 0..block_rows {
                 out.push('\n');
             }
@@ -156,21 +338,24 @@ pub fn render(
             out.push_str("\x1b8");
             let skip = MARGIN + cols + GAP;
             for r in 0..block_rows {
-                if let Some(line) = info.get(r) {
+                if let Some(line) = plan.info.get(r) {
                     out.push_str(&format!("\x1b[{}C", skip));
                     out.push_str(&line.text);
                 }
                 out.push('\n');
             }
         }
-        Some((AvatarBlock::Text(art), cols, _)) => {
+        Some((AvatarBlock::Text(art), cols)) => {
             for r in 0..block_rows {
+                let line = plan.info.get(r);
                 out.push_str(&margin);
                 match art.lines.get(r) {
                     Some(l) => out.push_str(l),
-                    None => out.push_str(&" ".repeat(*cols)),
+                    // Below the avatar: pad only if text follows.
+                    None if line.is_some() => out.push_str(&" ".repeat(*cols)),
+                    None => {}
                 }
-                if let Some(line) = info.get(r) {
+                if let Some(line) = line {
                     out.push_str(&" ".repeat(GAP));
                     out.push_str(&line.text);
                 }
@@ -178,16 +363,16 @@ pub fn render(
             }
         }
         None => {
-            for line in &info {
+            for line in &plan.info {
                 out.push_str(&margin);
                 out.push_str(&line.text);
                 out.push('\n');
             }
         }
     }
-    if !contrib.is_empty() {
+    if !plan.below.is_empty() {
         out.push('\n');
-        for line in &contrib {
+        for line in &plan.below {
             out.push_str(&margin);
             out.push_str(&line.text);
             out.push('\n');
@@ -201,27 +386,26 @@ pub fn render(
 // Info column
 // ====================================================================
 
-fn build_info(input: &Input, frame: &Frame, width: usize) -> Vec<Line> {
-    let p = &frame.painter;
+/// The System column and the GitHub + Repositories column.
+struct Sections {
+    left: Vec<Section>,
+    right: Vec<Section>,
+}
+
+fn build_sections(input: &Input, today: NaiveDate, calendar: bool) -> Sections {
     let cfg = &input.config.display;
-    let width = width.max(16);
-    let mut lines = Vec::new();
-
-    if cfg.show_header {
-        lines.extend(identity(input, p, width));
-    }
-
-    let system = match (cfg.show_system_info, input.system) {
+    let left = match (cfg.show_system_info, input.system) {
         (true, Some(s)) => system_section(s, input.config),
         _ => Vec::new(),
     };
     let mut right = Vec::new();
     if cfg.show_profile_info {
         if let Some(profile) = input.profile {
-            right.push(github_section(profile, input, frame.today));
+            right.push(github_section(profile, input, today, calendar));
         } else if let Some(note) = input.remote_note {
             right.push(Section {
                 title: "GitHub",
+                icon: "github",
                 accent: pal::ORANGE,
                 rows: vec![Row::text(note, Style::fg(pal::GRAY))],
             });
@@ -232,29 +416,98 @@ fn build_info(input: &Input, frame: &Frame, width: usize) -> Vec<Line> {
             right.push(repos_section(repos, input.config));
         }
     }
+    Sections { left, right }
+}
 
-    let two_cols = width >= MIN_COL * 2 + COL_GAP && !system.is_empty() && !right.is_empty();
-    if !lines.is_empty() && (!system.is_empty() || !right.is_empty()) {
+/// Natural (unwrapped) widths of the two columns.
+struct Natural {
+    left: usize,
+    /// Left column without usage bars.
+    left_bare: usize,
+    right: usize,
+}
+
+impl Natural {
+    fn of(s: &Sections, p: &Painter, config: &Config) -> Natural {
+        let max = |secs: &[Section], bars: bool| {
+            secs.iter()
+                .map(|sec| natural_width(sec, p, config, bars))
+                .max()
+                .unwrap_or(0)
+        };
+        Natural {
+            left: max(&s.left, true),
+            left_bare: max(&s.left, false),
+            right: max(&s.right, true),
+        }
+    }
+
+    /// Whether both columns fit side by side in `width` without wrapping.
+    fn side_by_side(&self, width: usize) -> bool {
+        self.left > 0 && self.right > 0 && self.left_bare + COL_GAP + self.right <= width
+    }
+}
+
+/// Identity, then the section columns.
+fn top_block(input: &Input, p: &Painter, s: &Sections, nat: &Natural, width: usize) -> Vec<Line> {
+    let width = width.max(16);
+    let mut lines = if input.config.display.show_header {
+        identity(input, p, width)
+    } else {
+        Vec::new()
+    };
+    let cols = columns(s, p, input.config, nat, width);
+    if !lines.is_empty() && !cols.is_empty() {
         lines.push(Line::new());
     }
-    if two_cols {
-        let col_w = (width - COL_GAP) / 2;
-        let left = render_sections(&system, p, col_w, input.config);
-        let rightl = render_sections(&right, p, col_w, input.config);
-        for i in 0..left.len().max(rightl.len()) {
-            let mut l = left.get(i).cloned().unwrap_or_default();
-            if let Some(r) = rightl.get(i) {
-                l.pad_to(col_w + COL_GAP);
-                l.append(r);
-            }
-            lines.push(l);
-        }
-    } else {
-        let mut all = system;
-        all.extend(right);
-        lines.extend(render_sections(&all, p, width, input.config));
-    }
+    lines.extend(cols);
     lines
+}
+
+/// Two columns at their natural widths when they fit, squeezed (values
+/// wrap) when the area is still wide enough, one stacked column otherwise.
+fn columns(s: &Sections, p: &Painter, config: &Config, nat: &Natural, width: usize) -> Vec<Line> {
+    let split = if s.left.is_empty() || s.right.is_empty() {
+        None
+    } else if nat.left + COL_GAP + nat.right <= width {
+        Some((nat.left, nat.right))
+    } else if nat.side_by_side(width) {
+        Some((width - COL_GAP - nat.right, nat.right))
+    } else if width >= MIN_COL * 2 + COL_GAP {
+        let right = nat.right.clamp(MIN_COL, width - COL_GAP - MIN_COL);
+        Some(((width - COL_GAP - right).min(nat.left), right))
+    } else {
+        None
+    };
+    match split {
+        Some((lw, rw)) => {
+            let left = render_sections(&s.left, p, lw, config);
+            let right = render_sections(&s.right, p, rw, config);
+            (0..left.len().max(right.len()))
+                .map(|i| {
+                    let mut l = left.get(i).cloned().unwrap_or_default();
+                    if let Some(r) = right.get(i) {
+                        l.pad_to(lw + COL_GAP);
+                        l.append(r);
+                    }
+                    l
+                })
+                .collect()
+        }
+        None => {
+            let all: Vec<&Section> = s.left.iter().chain(&s.right).collect();
+            let w = nat.left.max(nat.right).min(width);
+            let mut lines = Vec::new();
+            for (i, sec) in all.iter().enumerate() {
+                if i > 0 {
+                    lines.push(Line::new());
+                }
+                lines.push(heading(sec, p, w, config));
+                render_rows(sec, p, w, config, &mut lines);
+            }
+            lines
+        }
+    }
 }
 
 fn identity(input: &Input, p: &Painter, width: usize) -> Vec<Line> {
@@ -340,6 +593,8 @@ fn identity(input: &Input, p: &Painter, width: usize) -> Vec<Line> {
 
 struct Section {
     title: &'static str,
+    /// Icon key (see `icons::glyph`).
+    icon: &'static str,
     accent: Rgb,
     rows: Vec<Row>,
 }
@@ -379,8 +634,15 @@ impl Row {
     }
 }
 
-fn heading(title: &str, accent: Rgb, p: &Painter, width: usize) -> Line {
-    let mut l = Line::styled(p, Style::fg(accent).bold(), title);
+/// Icon (when enabled), title, and a discreet rule up to `width`.
+fn heading(s: &Section, p: &Painter, width: usize, config: &Config) -> Line {
+    let style = Style::fg(s.accent).bold();
+    let mut l = Line::new();
+    if config.display.nerd_font_icons {
+        l.push(p, style, &icon_for(config, s.icon));
+        l.pad(1);
+    }
+    l.push(p, style, s.title);
     let rule = width.saturating_sub(l.width + 1);
     if rule > 0 {
         l.pad(1);
@@ -389,60 +651,88 @@ fn heading(title: &str, accent: Rgb, p: &Painter, width: usize) -> Line {
     l
 }
 
+fn icon_for(config: &Config, key: &str) -> String {
+    config
+        .icons
+        .overrides
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| icons::glyph(key).to_string())
+}
+
 fn render_sections(sections: &[Section], p: &Painter, width: usize, config: &Config) -> Vec<Line> {
     let mut lines = Vec::new();
     for (i, s) in sections.iter().enumerate() {
         if i > 0 {
             lines.push(Line::new());
         }
-        lines.push(heading(s.title, s.accent, p, width));
+        lines.push(heading(s, p, width, config));
         render_rows(s, p, width, config, &mut lines);
     }
     lines
 }
 
-fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mut Vec<Line>) {
-    let icons = config.display.nerd_font_icons;
-    let icon_for = |key: &str| -> String {
-        config
-            .icons
-            .overrides
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| icons::glyph(key).to_string())
-    };
-    let label_w = s
-        .rows
+/// Width of the label column: icon, label, two spaces.
+fn label_width(s: &Section, icons: bool) -> usize {
+    s.rows
         .iter()
         .filter_map(|r| match r {
             Row::Kv { label, .. } => Some(display_width(label)),
             _ => None,
         })
         .max()
+        .map_or(0, |w| w + if icons { 2 } else { 0 } + 2)
+}
+
+/// Widest repository name and star count in a section.
+fn repo_widths(s: &Section) -> (usize, usize) {
+    s.rows.iter().fold((0, 1), |(n, st), r| match r {
+        Row::Repo { name, stars, .. } => {
+            (n.max(display_width(name)), st.max(stars.to_string().len()))
+        }
+        _ => (n, st),
+    })
+}
+
+fn bar_label(pct: u8) -> String {
+    format!(" {}%", pct)
+}
+
+/// Width a section needs to show every row on one line.
+fn natural_width(s: &Section, p: &Painter, config: &Config, bars: bool) -> usize {
+    let icons = config.display.nerd_font_icons;
+    let label_w = label_width(s, icons);
+    let (name_w, stars_w) = repo_widths(s);
+    let show_bars = bars && config.display.visuals && p.has_color();
+    let head = display_width(s.title) + if icons { 2 } else { 0 } + 4;
+    s.rows
+        .iter()
+        .map(|r| match r {
+            Row::Kv { value, bar, .. } => {
+                let v: usize = value.iter().map(|(t, _)| display_width(t)).sum();
+                let b = match bar {
+                    Some(pct) if show_bars => 2 + BAR + bar_label(*pct).len(),
+                    _ => 0,
+                };
+                label_w + v + b
+            }
+            Row::Text(t, _) => display_width(t).min(48),
+            Row::Repo { language, .. } => {
+                let lang = language.as_deref().map_or(0, |l| 4 + display_width(l));
+                name_w + 2 + 2 + stars_w + lang
+            }
+        })
+        .max()
         .unwrap_or(0)
-        + if icons { 2 } else { 0 }
-        + 2;
+        .max(head)
+}
+
+fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mut Vec<Line>) {
+    let icons = config.display.nerd_font_icons;
+    let label_w = label_width(s, icons);
     let value_w = width.saturating_sub(label_w).max(8);
     let label_style = Style::fg(s.accent);
-
-    let name_w = s
-        .rows
-        .iter()
-        .filter_map(|r| match r {
-            Row::Repo { name, .. } => Some(display_width(name)),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let stars_w = s
-        .rows
-        .iter()
-        .filter_map(|r| match r {
-            Row::Repo { stars, .. } => Some(stars.to_string().len()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(1);
+    let (name_w, stars_w) = repo_widths(s);
 
     for row in &s.rows {
         match row {
@@ -454,7 +744,7 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
             } => {
                 let mut first = Line::new();
                 if icons {
-                    first.push(p, label_style, &icon_for(icon));
+                    first.push(p, label_style, &icon_for(config, icon));
                     first.pad(1);
                 }
                 first.push(p, label_style, label);
@@ -545,10 +835,9 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
     }
 }
 
-/// Appends "  ━━━━━━──── 49%" when `room` allows, or " (49%)" otherwise.
+/// Appends "  ━━━━━─── 49%" when `room` allows, or " (49%)" otherwise.
 fn append_bar(line: &mut Line, p: &Painter, pct: u8, room: usize, visuals: bool) {
-    const BAR: usize = 10;
-    let label = format!(" {}%", pct);
+    let label = bar_label(pct);
     if visuals && p.has_color() && room >= 2 + BAR + label.len() {
         let filled = (pct as usize * BAR + 50) / 100;
         let color = match pct {
@@ -632,12 +921,20 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
     }
     vec![Section {
         title: "System",
+        icon: "system",
         accent: pal::BLUE,
         rows,
     }]
 }
 
-fn github_section(profile: &GitHubProfile, input: &Input, today: NaiveDate) -> Section {
+/// GitHub stats. The streak is listed here only when the calendar (which
+/// shows it in its heading) is not displayed.
+fn github_section(
+    profile: &GitHubProfile,
+    input: &Input,
+    today: NaiveDate,
+    calendar: bool,
+) -> Section {
     let cfg = &input.config.profile;
     let fg = Style::fg(pal::FG);
     let gray = Style::fg(pal::GRAY);
@@ -701,7 +998,7 @@ fn github_section(profile: &GitHubProfile, input: &Input, today: NaiveDate) -> S
             });
         }
     }
-    if let Some(c) = input.contributions {
+    if let Some(c) = input.contributions.filter(|_| !calendar) {
         let (current, longest) = contributions::streaks(c, today);
         rows.push(Row::Kv {
             label: "Streak",
@@ -720,6 +1017,7 @@ fn github_section(profile: &GitHubProfile, input: &Input, today: NaiveDate) -> S
     }
     Section {
         title: "GitHub",
+        icon: "github",
         accent: pal::ORANGE,
         rows,
     }
@@ -741,6 +1039,7 @@ fn repos_section(repos: &[RepoInfo], config: &Config) -> Section {
         .collect();
     Section {
         title: "Repositories",
+        icon: "repositories",
         accent: pal::PURPLE,
         rows,
     }
@@ -750,20 +1049,26 @@ fn build_contributions(
     data: &ContributionData,
     p: &Painter,
     width: usize,
-    max_weeks: usize,
+    config: &Config,
     today: NaiveDate,
 ) -> Vec<Line> {
-    let grid = contributions::render_grid(data, p, width, max_weeks);
+    let grid = contributions::render_grid(data, p, width, config.display.max_contrib_weeks);
     if grid.is_empty() {
         return grid;
     }
-    // "Contributions  3,052 in the last year · streak 4d · best 9d" on one
-    // line when it fits; the summary wraps below the title otherwise.
-    let mut head = Line::styled(p, Style::fg(pal::GREEN).bold(), "Contributions");
+    // "Contributions  3,052 contributions · streak 4d · best 9d" on one line
+    // when it fits; the summary goes below the title otherwise.
+    let title = Style::fg(pal::GREEN).bold();
+    let mut head = Line::new();
+    if config.display.nerd_font_icons {
+        head.push(p, title, &icon_for(config, "contributions"));
+        head.pad(1);
+    }
+    head.push(p, title, "Contributions");
     let room = width.saturating_sub(head.width + 2);
     let inline = contributions::summary(data, p, room, today);
     let mut lines = Vec::with_capacity(grid.len() + 2);
-    if inline.len() == 1 && inline[0].text.contains("in the last year") {
+    if inline.len() == 1 {
         head.pad(2);
         head.append(&inline[0]);
         lines.push(head);
@@ -950,11 +1255,53 @@ mod tests {
         }
     }
 
+    /// Ordinary lengths (the default fixtures are deliberately extreme).
+    fn render_typical(cols: usize, rows: usize) -> String {
+        let cfg = Config::default();
+        let prof = GitHubProfile {
+            login: "octocat".into(),
+            name: Some("The Octocat".into()),
+            ..profile()
+        };
+        let mut rep = repos();
+        rep[0].name = "sentri".into();
+        let mut sys = system();
+        sys.cpu = "AMD Ryzen 5 3600 (12)".into();
+        let con = contributions();
+        let input = Input {
+            config: &cfg,
+            username: "octocat",
+            system: Some(&sys),
+            profile: Some(&prof),
+            repos: Some(&rep),
+            contributions: Some(&con),
+            has_avatar: true,
+            remote_note: None,
+        };
+        render(&input, &frame(cols, rows, Painter::plain()), &mut |c, r| {
+            Some(AvatarBlock::Text(AvatarArt {
+                lines: vec!["#".repeat(c); r],
+            }))
+        })
+    }
+
+    /// `needle`'s characters appear in order: wrapping (even interleaved
+    /// with another column) is fine, losing characters is not.
+    fn contains_in_order(haystack: &str, needle: &str) -> bool {
+        let mut it = haystack.chars();
+        needle.chars().all(|n| it.any(|h| h == n))
+    }
+
     #[test]
     fn long_names_are_never_truncated() {
-        for (cols, avatar) in [(30, true), (60, true), (80, true), (140, false)] {
+        for (cols, avatar) in [
+            (30, true),
+            (60, true),
+            (80, true),
+            (100, true),
+            (140, false),
+        ] {
             let out = render_at(cols, 50, Painter::plain(), avatar);
-            // Drop the fake '#' avatar so wrapped names join back up.
             let squashed: String = out
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != '#')
@@ -963,9 +1310,10 @@ mod tests {
                 "averyveryveryverylongusername-on-github",
                 "a-repository-with-a-really-long-name-for-testing",
                 "SomeoneWithAnExtremelyLongDisplayNameIndeed",
+                "AMDRyzen97950X3DWithAVeryLongBrandStringUsedForWrapping(32)",
             ] {
                 assert!(
-                    squashed.contains(needle),
+                    contains_in_order(&squashed, needle),
                     "cols={} missing {}",
                     cols,
                     needle
@@ -977,26 +1325,44 @@ mod tests {
 
     #[test]
     fn layout_adapts_to_width() {
-        // Wide: avatar + two info columns side by side.
-        let wide = render_at(160, 50, Painter::plain(), true);
+        // Wide: avatar, two columns and the calendar as a third column.
+        let wide = render_typical(220, 50);
         let sys_line = wide.lines().find(|l| l.contains("System")).unwrap();
-        assert!(sys_line.contains("GitHub"), "{}", sys_line);
-        assert!(sys_line.starts_with(" #"));
-        // Medium: avatar + one column.
-        let mid = render_at(90, 50, Painter::plain(), true);
-        assert!(mid.lines().any(|l| l.starts_with(" #")));
-        assert!(!mid
+        assert!(sys_line.starts_with(" #"), "{}", sys_line);
+        assert!(sys_line.contains("GitHub") && sys_line.contains("Contributions"));
+        // Large: avatar beside two columns, calendar under them.
+        let large = render_typical(120, 50);
+        let sys_line = large.lines().find(|l| l.contains("System")).unwrap();
+        assert!(sys_line.starts_with(" #") && sys_line.contains("GitHub"));
+        assert!(!sys_line.contains("Contributions"));
+        // Medium: small avatar beside the identity, columns below it.
+        let mid = render_typical(80, 50);
+        let avatar_rows = mid.lines().filter(|l| l.starts_with(" #")).count();
+        assert!((MIN_AVATAR_ROWS..=MIN_TWO_COL_AVATAR_ROWS).contains(&avatar_rows));
+        let sys_line = mid.lines().find(|l| l.contains("System")).unwrap();
+        assert!(!sys_line.starts_with(" #") && sys_line.contains("GitHub"));
+        // Narrow: no avatar, one stacked column.
+        let narrow = render_typical(50, 50);
+        assert!(!narrow.contains('#'));
+        assert!(!narrow
             .lines()
             .any(|l| l.contains("System") && l.contains("GitHub")));
-        // Narrow: no avatar at all.
-        let narrow = render_at(50, 50, Painter::plain(), true);
-        assert!(!narrow.contains('#'));
-        assert!(narrow.contains("System"));
+    }
+
+    #[test]
+    fn layout_is_compact() {
+        // Wide terminals fit everything in roughly the avatar block height.
+        let wide = render_typical(220, 50).lines().count();
+        assert!(wide <= 22, "{} rows", wide);
+        // Columns keep their natural width instead of stretching.
+        let out = render_typical(220, 50);
+        let max = out.lines().map(display_width).max().unwrap();
+        assert!(max < 200, "{}", max);
     }
 
     #[test]
     fn prefers_two_columns_over_a_wider_avatar() {
-        let out = render_at(120, 50, Painter::plain(), true);
+        let out = render_typical(110, 50);
         let sys_line = out.lines().find(|l| l.contains("System")).unwrap();
         assert!(sys_line.contains("GitHub"), "{}", sys_line);
         assert!(sys_line.starts_with(" #"));
