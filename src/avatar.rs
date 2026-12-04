@@ -119,10 +119,7 @@ fn render_pixels(pixels: &[Vec<[u8; 3]>], width: usize, mode: ColorSupport) -> A
         ColorSupport::Ascii => render_ascii(pixels),
     };
 
-    AvatarArt {
-        lines,
-        width,
-    }
+    AvatarArt { lines, width }
 }
 
 fn render_truecolor(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
@@ -151,12 +148,7 @@ fn render_256color(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
             row.iter()
                 .map(|rgb| {
                     let idx = terminal::rgb_to_ansi256(rgb[0], rgb[1], rgb[2]);
-                    format!(
-                        "\x1b[48;5;{}m {}{}",
-                        idx,
-                        ' ',
-                        Ansi::reset()
-                    )
+                    format!("\x1b[48;5;{}m {}{}", idx, ' ', Ansi::reset())
                 })
                 .collect::<Vec<_>>()
                 .join("")
@@ -198,11 +190,7 @@ fn render_ascii(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
         .collect()
 }
 
-pub fn download_avatar(
-    avatar_url: &str,
-    cache: &Cache,
-    ttl_hours: u64,
-) -> Option<Vec<u8>> {
+pub fn download_avatar(avatar_url: &str, cache: &Cache, ttl_hours: u64) -> Option<Vec<u8>> {
     let cache_key = format!("avatar_raw_{}", avatar_url);
 
     if let Some(cached) = cache.get_raw(&cache_key, ttl_hours) {

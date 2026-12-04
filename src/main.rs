@@ -13,7 +13,11 @@ use clap::Parser;
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "ghfetch", version, about = "A Neofetch-inspired CLI for GitHub profiles")]
+#[command(
+    name = "ghfetch",
+    version,
+    about = "A Neofetch-inspired CLI for GitHub profiles"
+)]
 struct Cli {
     #[arg(short, long)]
     username: Option<String>,
@@ -181,9 +185,10 @@ fn main() {
     );
     let desired_width = (right_height as f64 * 2.0) as usize;
     let max_avatar_width = term_width.saturating_sub(45);
-    let avatar_width = config.display.avatar_width.unwrap_or_else(|| {
-        desired_width.clamp(16, max_avatar_width.max(16))
-    });
+    let avatar_width = config
+        .display
+        .avatar_width
+        .unwrap_or_else(|| desired_width.clamp(16, max_avatar_width.max(16)));
 
     let color_support = match config.display.avatar_mode.as_str() {
         "ascii" => terminal::ColorSupport::Ascii,

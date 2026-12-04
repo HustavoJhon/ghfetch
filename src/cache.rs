@@ -26,7 +26,9 @@ impl Cache {
         }
         let meta = std::fs::metadata(&path).ok()?;
         let modified = meta.modified().ok()?;
-        let age = SystemTime::now().duration_since(modified).unwrap_or(Duration::ZERO);
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or(Duration::ZERO);
         if age > Duration::from_secs(ttl_hours * 3600) {
             return None;
         }

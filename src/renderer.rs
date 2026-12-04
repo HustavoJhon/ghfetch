@@ -34,7 +34,12 @@ pub fn right_panel_height(
     } else {
         0
     };
-    sys + 1 + profile_lines + if profile_lines > 0 { 1 } else { 0 } + repo_lines + if repo_lines > 0 { 1 } else { 0 } + contrib
+    sys + 1
+        + profile_lines
+        + if profile_lines > 0 { 1 } else { 0 }
+        + repo_lines
+        + if repo_lines > 0 { 1 } else { 0 }
+        + contrib
 }
 
 pub struct Output {
@@ -92,11 +97,12 @@ pub fn render(
         right_lines.extend(contrib_lines);
     }
 
-    let av_lines = avatar
-        .map(|a| a.lines.clone())
-        .unwrap_or_default();
+    let av_lines = avatar.map(|a| a.lines.clone()).unwrap_or_default();
 
-    let avatar_width = av_lines.first().map(|l| strip_ansi(l).chars().count()).unwrap_or(0);
+    let avatar_width = av_lines
+        .first()
+        .map(|l| strip_ansi(l).chars().count())
+        .unwrap_or(0);
     let padding = if avatar_width > 0 { 4usize } else { 0 };
     let right_width = term_width.saturating_sub(avatar_width + padding);
 
@@ -176,10 +182,17 @@ fn strip_ansi(s: &str) -> String {
     result
 }
 
-fn build_system_lines(system: &SystemInfo, config: &Config, _max_width: Option<usize>) -> Vec<String> {
+fn build_system_lines(
+    system: &SystemInfo,
+    config: &Config,
+    _max_width: Option<usize>,
+) -> Vec<String> {
     let icon = |key: &str| -> String {
         if config.display.nerd_font_icons {
-            config.icons.overrides.get(key)
+            config
+                .icons
+                .overrides
+                .get(key)
                 .cloned()
                 .unwrap_or_else(|| Icons::get(key).to_string())
         } else {
@@ -196,30 +209,85 @@ fn build_system_lines(system: &SystemInfo, config: &Config, _max_width: Option<u
 
     let items: Vec<(&str, String, String, u8)> = vec![
         ("os", system.os_pretty.clone(), "OS".into(), Gruvbox::GREEN),
-        ("kernel", system.kernel.clone(), "Kernel".into(), Gruvbox::YELLOW),
-        ("hostname", system.hostname.clone(), "Host".into(), Gruvbox::BLUE),
+        (
+            "kernel",
+            system.kernel.clone(),
+            "Kernel".into(),
+            Gruvbox::YELLOW,
+        ),
+        (
+            "hostname",
+            system.hostname.clone(),
+            "Host".into(),
+            Gruvbox::BLUE,
+        ),
         ("cpu", system.cpu.clone(), "CPU".into(), Gruvbox::ORANGE),
         ("gpu", system.gpu.clone(), "GPU".into(), Gruvbox::PURPLE),
-        ("ram", format!("{} / {}", system.ram_used_str(), system.ram_total_str()), "RAM".into(), Gruvbox::AQUA),
-        ("disk", if system.disk_total > 0 {
-            format!("{} / {}", system.disk_used_str(), system.disk_total_str())
-        } else {
-            "N/A".into()
-        }, "Disk".into(), Gruvbox::FG0),
-        ("packages", system.packages.clone(), "Packages".into(), Gruvbox::GREEN),
-        ("shell", system.shell.clone(), "Shell".into(), Gruvbox::YELLOW),
-        ("terminal", system.terminal.clone(), "Terminal".into(), Gruvbox::BLUE),
-        ("de", system.desktop_env.clone(), "DE".into(), Gruvbox::ORANGE),
+        (
+            "ram",
+            format!("{} / {}", system.ram_used_str(), system.ram_total_str()),
+            "RAM".into(),
+            Gruvbox::AQUA,
+        ),
+        (
+            "disk",
+            if system.disk_total > 0 {
+                format!("{} / {}", system.disk_used_str(), system.disk_total_str())
+            } else {
+                "N/A".into()
+            },
+            "Disk".into(),
+            Gruvbox::FG0,
+        ),
+        (
+            "packages",
+            system.packages.clone(),
+            "Packages".into(),
+            Gruvbox::GREEN,
+        ),
+        (
+            "shell",
+            system.shell.clone(),
+            "Shell".into(),
+            Gruvbox::YELLOW,
+        ),
+        (
+            "terminal",
+            system.terminal.clone(),
+            "Terminal".into(),
+            Gruvbox::BLUE,
+        ),
+        (
+            "de",
+            system.desktop_env.clone(),
+            "DE".into(),
+            Gruvbox::ORANGE,
+        ),
         ("wm", system.wm.clone(), "WM".into(), Gruvbox::PURPLE),
-        ("resolution", system.resolution.clone(), "Res".into(), Gruvbox::AQUA),
-        ("uptime", system.uptime.clone(), "Uptime".into(), Gruvbox::FG0),
+        (
+            "resolution",
+            system.resolution.clone(),
+            "Res".into(),
+            Gruvbox::AQUA,
+        ),
+        (
+            "uptime",
+            system.uptime.clone(),
+            "Uptime".into(),
+            Gruvbox::FG0,
+        ),
         ("arch", system.arch.clone(), "Arch".into(), Gruvbox::GREEN),
     ];
 
     let mut lines = Vec::new();
     for (key, value_str, label_str, color) in &items {
         let icon_str = fmt_icon(key, *color);
-        let full = format!("{} {}  {}", icon_str, fmt_lbl(label_str, *color), fmt_val(value_str, *color));
+        let full = format!(
+            "{} {}  {}",
+            icon_str,
+            fmt_lbl(label_str, *color),
+            fmt_val(value_str, *color)
+        );
         lines.push(full);
     }
 
@@ -235,7 +303,10 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
 
     let icon = |key: &str| -> String {
         if config.display.nerd_font_icons {
-            config.icons.overrides.get(key)
+            config
+                .icons
+                .overrides
+                .get(key)
                 .cloned()
                 .unwrap_or_else(|| Icons::get(key).to_string())
         } else {
@@ -272,12 +343,7 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
     if config.profile.show_bio {
         if let Some(ref bio) = profile.bio {
             if !bio.is_empty() {
-                let bio_line = format!(
-                    "  {}{}{}",
-                    Ansi::fg_gruv(Gruvbox::FG2),
-                    bio,
-                    Ansi::reset()
-                );
+                let bio_line = format!("  {}{}{}", Ansi::fg_gruv(Gruvbox::FG2), bio, Ansi::reset());
                 lines.push(bio_line);
             }
         }
@@ -288,7 +354,11 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
     if config.profile.show_location {
         if let Some(ref loc) = profile.location {
             if !loc.is_empty() {
-                info_items.push((fmt_icon("location", Gruvbox::BLUE), fmt_val(loc, Gruvbox::FG1), Gruvbox::BLUE));
+                info_items.push((
+                    fmt_icon("location", Gruvbox::BLUE),
+                    fmt_val(loc, Gruvbox::FG1),
+                    Gruvbox::BLUE,
+                ));
             }
         }
     }
@@ -296,7 +366,11 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
     if config.profile.show_company {
         if let Some(ref company) = profile.company {
             if !company.is_empty() {
-                info_items.push((fmt_icon("company", Gruvbox::PURPLE), fmt_val(company, Gruvbox::FG1), Gruvbox::PURPLE));
+                info_items.push((
+                    fmt_icon("company", Gruvbox::PURPLE),
+                    fmt_val(company, Gruvbox::FG1),
+                    Gruvbox::PURPLE,
+                ));
             }
         }
     }
@@ -304,7 +378,11 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
     if config.profile.show_blog {
         if let Some(ref blog) = profile.blog {
             if !blog.is_empty() {
-                info_items.push((fmt_icon("blog", Gruvbox::AQUA), fmt_val(blog, Gruvbox::FG1), Gruvbox::AQUA));
+                info_items.push((
+                    fmt_icon("blog", Gruvbox::AQUA),
+                    fmt_val(blog, Gruvbox::FG1),
+                    Gruvbox::AQUA,
+                ));
             }
         }
     }
@@ -312,13 +390,21 @@ fn build_profile_lines(profile: Option<&GitHubProfile>, config: &Config) -> Vec<
     if config.profile.show_twitter {
         if let Some(ref twitter) = profile.twitter_username {
             if !twitter.is_empty() {
-                info_items.push((fmt_icon("twitter", Gruvbox::BLUE), fmt_val(&format!("@{}", twitter), Gruvbox::FG1), Gruvbox::BLUE));
+                info_items.push((
+                    fmt_icon("twitter", Gruvbox::BLUE),
+                    fmt_val(&format!("@{}", twitter), Gruvbox::FG1),
+                    Gruvbox::BLUE,
+                ));
             }
         }
     }
 
     if config.profile.show_hireable && profile.hireable == Some(true) {
-        info_items.push((fmt_icon("hireable", Gruvbox::GREEN), fmt_val("Available for hire", Gruvbox::GREEN), Gruvbox::GREEN));
+        info_items.push((
+            fmt_icon("hireable", Gruvbox::GREEN),
+            fmt_val("Available for hire", Gruvbox::GREEN),
+            Gruvbox::GREEN,
+        ));
     }
 
     let mut stats = Vec::new();
@@ -376,7 +462,10 @@ fn build_repo_lines(repos: Option<&Vec<RepoInfo>>, config: &Config) -> Vec<Strin
 
     let icon = |key: &str| -> String {
         if config.display.nerd_font_icons {
-            config.icons.overrides.get(key)
+            config
+                .icons
+                .overrides
+                .get(key)
                 .cloned()
                 .unwrap_or_else(|| Icons::get(key).to_string())
         } else {
@@ -401,7 +490,12 @@ fn build_repo_lines(repos: Option<&Vec<RepoInfo>>, config: &Config) -> Vec<Strin
         );
 
         let lang = if let Some(ref lang) = repo.language {
-            format!(" {}({}){}", Ansi::fg_gruv(Gruvbox::AQUA), lang, Ansi::reset())
+            format!(
+                " {}({}){}",
+                Ansi::fg_gruv(Gruvbox::AQUA),
+                lang,
+                Ansi::reset()
+            )
         } else {
             String::new()
         };

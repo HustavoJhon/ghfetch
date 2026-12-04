@@ -105,7 +105,13 @@ impl Ansi {
 
     #[allow(dead_code)]
     pub fn colored_bold(text: &str, color_idx: u8) -> String {
-        format!("{}{}{}{}", Self::bold(), Self::fg_gruv(color_idx), text, Self::reset())
+        format!(
+            "{}{}{}{}",
+            Self::bold(),
+            Self::fg_gruv(color_idx),
+            text,
+            Self::reset()
+        )
     }
 }
 

@@ -226,7 +226,9 @@ fn config_path() -> Option<PathBuf> {
 fn resolve_cache_dir(raw: &str) -> PathBuf {
     if raw.starts_with('~') {
         if let Some(home) = dirs::home_dir() {
-            let rest = raw.strip_prefix("~/").unwrap_or(raw.strip_prefix('~').unwrap_or(""));
+            let rest = raw
+                .strip_prefix("~/")
+                .unwrap_or(raw.strip_prefix('~').unwrap_or(""));
             return home.join(rest);
         }
     }
@@ -267,6 +269,8 @@ pub fn load() -> Config {
         cfg.username = user;
     }
 
-    cfg.cache.cache_dir = resolve_cache_dir(&cfg.cache.cache_dir).to_string_lossy().to_string();
+    cfg.cache.cache_dir = resolve_cache_dir(&cfg.cache.cache_dir)
+        .to_string_lossy()
+        .to_string();
     cfg
 }

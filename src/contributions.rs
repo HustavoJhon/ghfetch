@@ -13,9 +13,7 @@ pub fn render_graph(data: &ContributionData, _max_weeks: usize) -> String {
 
     let filtered: Vec<&crate::github::ContributionWeek> = weeks
         .iter()
-        .filter(|w| {
-            w.days.iter().any(|d| d.date >= year_start)
-        })
+        .filter(|w| w.days.iter().any(|d| d.date >= year_start))
         .collect();
 
     if filtered.is_empty() {

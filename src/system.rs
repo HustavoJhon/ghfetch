@@ -32,7 +32,10 @@ fn get_linux_distro() -> (String, String) {
                 name = line.trim_start_matches("ID=").trim_matches('"').to_string();
             }
             if line.starts_with("PRETTY_NAME=") {
-                pretty = line.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string();
+                pretty = line
+                    .trim_start_matches("PRETTY_NAME=")
+                    .trim_matches('"')
+                    .to_string();
             }
         }
         if !pretty.is_empty() {
@@ -43,10 +46,19 @@ fn get_linux_distro() -> (String, String) {
         }
     }
 
-    if let Ok(out) = std::process::Command::new("lsb_release").args(["-ds"]).output() {
-        let s = String::from_utf8_lossy(&out.stdout).trim_matches('"').to_string();
+    if let Ok(out) = std::process::Command::new("lsb_release")
+        .args(["-ds"])
+        .output()
+    {
+        let s = String::from_utf8_lossy(&out.stdout)
+            .trim_matches('"')
+            .to_string();
         if !s.is_empty() {
-            let id = s.split_whitespace().next().unwrap_or("linux").to_lowercase();
+            let id = s
+                .split_whitespace()
+                .next()
+                .unwrap_or("linux")
+                .to_lowercase();
             return (id, s);
         }
     }
@@ -65,7 +77,10 @@ fn get_packages() -> String {
             }
         }
 
-        if let Ok(out) = std::process::Command::new("dpkg").args(["--get-selections"]).output() {
+        if let Ok(out) = std::process::Command::new("dpkg")
+            .args(["--get-selections"])
+            .output()
+        {
             let count = String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .filter(|l| l.contains("\tinstall"))
@@ -89,7 +104,10 @@ fn get_packages() -> String {
             }
         }
 
-        if let Ok(out) = std::process::Command::new("xbps-query").args(["-l"]).output() {
+        if let Ok(out) = std::process::Command::new("xbps-query")
+            .args(["-l"])
+            .output()
+        {
             let count = String::from_utf8_lossy(&out.stdout).lines().count();
             if count > 0 {
                 counts.push(format!("{} (xbps)", count));
@@ -103,15 +121,24 @@ fn get_packages() -> String {
             }
         }
 
-        if let Ok(out) = std::process::Command::new("flatpak").args(["list"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count().saturating_sub(1);
+        if let Ok(out) = std::process::Command::new("flatpak")
+            .args(["list"])
+            .output()
+        {
+            let count = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .count()
+                .saturating_sub(1);
             if count > 0 {
                 counts.push(format!("{} (flatpak)", count));
             }
         }
 
         if let Ok(out) = std::process::Command::new("snap").args(["list"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count().saturating_sub(1);
+            let count = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .count()
+                .saturating_sub(1);
             if count > 0 {
                 counts.push(format!("{} (snap)", count));
             }
@@ -177,10 +204,7 @@ fn get_window_manager() -> String {
 
 fn get_gpu() -> String {
     if cfg!(target_os = "linux") {
-        if let Ok(out) = std::process::Command::new("lspci")
-            .args(["-mm"])
-            .output()
-        {
+        if let Ok(out) = std::process::Command::new("lspci").args(["-mm"]).output() {
             let s = String::from_utf8_lossy(&out.stdout);
             for line in s.lines() {
                 if line.contains("VGA") || line.contains("3D") || line.contains("Display") {
@@ -257,7 +281,11 @@ fn get_resolution() -> String {
             for line in s.lines() {
                 let t = line.trim();
                 if t.starts_with("Resolution:") {
-                    return t.strip_prefix("Resolution:").unwrap_or("").trim().to_string();
+                    return t
+                        .strip_prefix("Resolution:")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
                 }
             }
         }

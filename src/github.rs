@@ -56,9 +56,7 @@ impl GitHubClient {
     }
 
     fn auth_header(&self) -> Option<String> {
-        self.token
-            .as_ref()
-            .map(|t| format!("Bearer {}", t))
+        self.token.as_ref().map(|t| format!("Bearer {}", t))
     }
 
     fn get_json<T: serde::de::DeserializeOwned + serde::Serialize>(
@@ -104,11 +102,7 @@ impl GitHubClient {
         self.get_json(&url, &key, ttl_hours)
     }
 
-    pub fn fetch_contributions(
-        &self,
-        username: &str,
-        ttl_hours: u64,
-    ) -> Option<ContributionData> {
+    pub fn fetch_contributions(&self, username: &str, ttl_hours: u64) -> Option<ContributionData> {
         let cache_key = format!("contrib_{}", username);
 
         if let Some(cached) = self.cache.get::<ContributionData>(&cache_key, ttl_hours) {
@@ -130,11 +124,7 @@ impl GitHubClient {
         None
     }
 
-    fn fetch_contributions_graphql(
-        &self,
-        username: &str,
-        token: &str,
-    ) -> Option<ContributionData> {
+    fn fetch_contributions_graphql(&self, username: &str, token: &str) -> Option<ContributionData> {
         let query = format!(
             r#"{{"query":"query {{ user(login: \"{}\") {{ contributionsCollection {{ contributionCalendar {{ totalContributions weeks {{ contributionDays {{ contributionCount date color }} }} }} }} }} }}"}}"#,
             username
@@ -150,11 +140,9 @@ impl GitHubClient {
         {
             Ok(resp) => {
                 let json: serde_json::Value = resp.into_json().ok()?;
-                let calendar = json
-                    .pointer("/data/user/contributionsCollection/contributionCalendar")?;
-                let total = calendar
-                    .get("totalContributions")?
-                    .as_u64()? as u32;
+                let calendar =
+                    json.pointer("/data/user/contributionsCollection/contributionCalendar")?;
+                let total = calendar.get("totalContributions")?.as_u64()? as u32;
                 let weeks_raw = calendar.get("weeks")?.as_array()?;
                 let mut weeks = Vec::new();
                 for w in weeks_raw {
@@ -216,8 +204,14 @@ impl GitHubClient {
 
             let id_attr = extract_attr(line, "id").unwrap_or("");
             let parts: Vec<&str> = id_attr.rsplitn(3, '-').collect();
-            let row = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let col = parts.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let row = parts
+                .get(1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let col = parts
+                .first()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
 
             let count = match data_level {
                 Some("0") | None => 0,
@@ -228,11 +222,15 @@ impl GitHubClient {
                 _ => 0,
             };
 
-            cells.push((row, col, ContributionDay {
-                count,
-                color: String::new(),
-                date: data_date.to_string(),
-            }));
+            cells.push((
+                row,
+                col,
+                ContributionDay {
+                    count,
+                    color: String::new(),
+                    date: data_date.to_string(),
+                },
+            ));
 
             if col > max_col {
                 max_col = col;
