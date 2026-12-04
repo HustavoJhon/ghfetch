@@ -38,8 +38,13 @@ avatar_mode = "auto"
 # Avatar width in cells. Leave unset to size it to the info column.
 # avatar_width = 30
 
-visuals = true              # usage bars and the palette strip
-nerd_font_icons = false     # icons before labels (needs a Nerd Font)
+visuals = true              # usage bars for memory and disk
+
+# Icons before labels:
+#   auto - when a Nerd Font is installed and the session is local
+#   nerd - always (needs a Nerd Font v3 in the terminal)
+#   none - labels only
+icons = "auto"
 max_contrib_weeks = 53      # fewer are shown if the terminal is narrower
 max_repos = 5
 repo_descriptions = false
@@ -80,6 +85,6 @@ skip_multiplexer = false    # set true to skip tmux / zellij / screen panes
 once_per_shell = true       # nested shells and re-sourced rc files don't repeat it
 
 [icons.overrides]
-# Replace the Nerd Font glyph for any label (with nerd_font_icons = true).
+# Replace the Nerd Font glyph for any label (when icons are shown).
 # os = ""
 # cpu = ""

@@ -73,13 +73,17 @@ pub struct DisplayConfig {
     pub repo_descriptions: bool,
     /// Avatar width in cells; computed from the layout when unset.
     pub avatar_width: Option<usize>,
+    /// Label icons: auto, nerd or none.
+    pub icons: String,
+    /// Older switch for icons: `true` still forces Nerd Font icons. After
+    /// startup it holds the effective decision used by the renderer.
     pub nerd_font_icons: bool,
     pub max_contrib_weeks: usize,
     /// Text avatar color depth: auto, truecolor, 256, 16, ascii.
     pub avatar_mode: String,
     /// Avatar renderer: auto, kitty, sixel, iterm2, blocks, ascii.
     pub image_protocol: String,
-    /// Usage bars and the palette strip.
+    /// Usage bars.
     pub visuals: bool,
     /// System rows to show, in order. Unset = built-in default list.
     pub system_fields: Option<Vec<String>>,
@@ -98,6 +102,7 @@ impl Default for DisplayConfig {
             max_repos: 5,
             repo_descriptions: false,
             avatar_width: None,
+            icons: "auto".to_string(),
             nerd_font_icons: false,
             max_contrib_weeks: 53,
             avatar_mode: "auto".to_string(),

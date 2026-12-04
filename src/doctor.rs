@@ -34,6 +34,7 @@ pub fn report(
     choice: ProtocolChoice,
     mode: AvatarMode,
     config: &Config,
+    icons: &crate::icons::Decision,
     startup: Result<(), Skip>,
 ) -> Vec<(&'static str, String)> {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
@@ -87,6 +88,7 @@ pub fn report(
         ("native protocol", native.to_string()),
         ("requested", requested),
         ("avatar renderer", avatar_mode_name(mode)),
+        ("icons", icons.describe()),
         ("config", config_path),
         ("cache", config.cache.cache_dir.clone()),
         ("github token", config.token_source.to_string()),
@@ -125,10 +127,11 @@ pub fn print(
     choice: ProtocolChoice,
     mode: AvatarMode,
     config: &Config,
+    icons: &crate::icons::Decision,
     startup: Result<(), Skip>,
 ) {
     println!("ghfetch doctor");
-    for (k, v) in report(caps, choice, mode, config, startup) {
+    for (k, v) in report(caps, choice, mode, config, icons, startup) {
         println!("  {:<18} {}", k, v);
     }
 }
@@ -155,6 +158,7 @@ mod tests {
             ProtocolChoice::Auto,
             AvatarMode::Blocks(ColorSupport::TrueColor),
             &Config::default(),
+            &crate::icons::Decision::NoFont,
             Err(Skip::Ssh),
         );
         let get = |k: &str| rows.iter().find(|(key, _)| *key == k).unwrap().1.clone();
@@ -162,6 +166,7 @@ mod tests {
         assert_eq!(get("native protocol"), "sixel");
         assert!(get("startup here").starts_with("skipped: SSH"));
         assert!(get("avatar renderer").starts_with("half-block"));
+        assert_eq!(get("icons"), "off: no Nerd Font installed");
         assert_eq!(rows.iter().filter(|(k, _)| *k == "note").count(), 2);
         assert_eq!(
             avatar_mode_name(AvatarMode::Image(ImageProtocol::Kitty)),

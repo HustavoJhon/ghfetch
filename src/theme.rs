@@ -227,32 +227,6 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// Nerd Font glyphs (only used with `nerd_font_icons = true`).
-pub fn nerd_icon(key: &str) -> &'static str {
-    match key {
-        "os" => "\u{f17c}",
-        "host" => "\u{f109}",
-        "kernel" => "\u{f013}",
-        "uptime" => "\u{f017}",
-        "packages" => "\u{f187}",
-        "shell" => "\u{f120}",
-        "terminal" => "\u{f489}",
-        "wm" | "de" => "\u{f2d2}",
-        "cpu" => "\u{f4bc}",
-        "gpu" => "\u{f108}",
-        "memory" => "\u{f2db}",
-        "disk" => "\u{f0a0}",
-        "display" => "\u{f26c}",
-        "followers" => "\u{f0c0}",
-        "repos" => "\u{f401}",
-        "stars" => "\u{f005}",
-        "languages" => "\u{f121}",
-        "streak" => "\u{f06d}",
-        "joined" => "\u{f073}",
-        _ => "\u{f111}",
-    }
-}
-
 /// Width of one character in terminal cells (0, 1 or 2).
 pub fn char_width(c: char) -> usize {
     let cp = c as u32;

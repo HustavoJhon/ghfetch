@@ -7,6 +7,7 @@ mod fetch;
 mod github;
 mod graphics;
 mod greeting;
+mod icons;
 mod integration;
 mod process;
 mod renderer;
@@ -67,8 +68,12 @@ struct Cli {
     #[arg(short, long)]
     max_weeks: Option<usize>,
 
-    /// Prefix labels with Nerd Font icons
-    #[arg(long)]
+    /// Label icons: auto (when a Nerd Font is installed), nerd or none
+    #[arg(long, value_name = "MODE", value_parser = parse_icons)]
+    icons: Option<String>,
+
+    /// Same as --icons nerd
+    #[arg(long, conflicts_with = "icons")]
     nerd_font_icons: bool,
 
     /// Force an ASCII avatar (same as --image-protocol ascii)
@@ -164,6 +169,12 @@ enum ColorWhen {
     Never,
 }
 
+fn parse_icons(s: &str) -> Result<String, String> {
+    icons::IconMode::parse(s)
+        .map(|_| s.to_ascii_lowercase())
+        .ok_or_else(|| "expected one of: auto, nerd, none".to_string())
+}
+
 fn parse_protocol(s: &str) -> Result<String, String> {
     ProtocolChoice::parse(s)
         .map(|_| s.to_ascii_lowercase())
@@ -211,7 +222,10 @@ fn apply_flags(cli: &Cli, config: &mut config::Config) {
         d.max_contrib_weeks = w;
     }
     if cli.nerd_font_icons {
-        d.nerd_font_icons = true;
+        d.icons = "nerd".to_string();
+    }
+    if let Some(ref i) = cli.icons {
+        d.icons = i.clone();
     }
     if cli.ascii_avatar {
         d.avatar_mode = "ascii".to_string();
@@ -497,6 +511,8 @@ fn main() {
     apply_flags(&cli, &mut config);
 
     let caps = terminal::detect();
+    let icon_decision = icons::decide(&config.display, caps.ssh);
+    config.display.nerd_font_icons = icon_decision.enabled();
     let startup_decision = || {
         let env = |k: &str| std::env::var(k).ok();
         let ctx = startup::Context {
@@ -522,7 +538,14 @@ fn main() {
     let avatar_mode =
         terminal::select_avatar_mode(choice, color_override(&config.display.avatar_mode), &caps);
     if cli.doctor {
-        doctor::print(&caps, choice, avatar_mode, &config, startup_decision());
+        doctor::print(
+            &caps,
+            choice,
+            avatar_mode,
+            &config,
+            &icon_decision,
+            startup_decision(),
+        );
         return;
     }
 

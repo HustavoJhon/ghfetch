@@ -17,8 +17,9 @@ use crate::avatar::{self, AvatarArt};
 use crate::config::Config;
 use crate::contributions;
 use crate::github::{ContributionData, GitHubProfile, RepoInfo};
+use crate::icons;
 use crate::system::{self, SystemInfo};
-use crate::theme::{display_width, nerd_icon, pal, thousands, wrap, Line, Painter, Rgb, Style};
+use crate::theme::{display_width, pal, thousands, wrap, Line, Painter, Rgb, Style};
 use chrono::NaiveDate;
 
 const MARGIN: usize = 1;
@@ -419,7 +420,7 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
             .overrides
             .get(key)
             .cloned()
-            .unwrap_or_else(|| nerd_icon(key).to_string())
+            .unwrap_or_else(|| icons::glyph(key).to_string())
     };
     let label_w = s
         .rows
