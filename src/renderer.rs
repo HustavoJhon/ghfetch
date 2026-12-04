@@ -511,8 +511,8 @@ fn build_repo_lines(repos: Option<&Vec<RepoInfo>>, config: &Config) -> Vec<Strin
 
         if let Some(ref desc) = repo.description {
             if !desc.is_empty() {
-                let short_desc = if desc.len() > 50 {
-                    format!("{}...", &desc[..47])
+                let short_desc = if desc.chars().count() > 50 {
+                    format!("{}...", desc.chars().take(47).collect::<String>())
                 } else {
                     desc.clone()
                 };
