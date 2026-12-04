@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -175,6 +175,58 @@ fn resolve_cache_dir(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// The commented default configuration (also shipped as config.example.toml).
+pub const TEMPLATE: &str = include_str!("../config.example.toml");
+
+/// The template with `username` filled in.
+pub fn template_for(username: &str) -> String {
+    let quoted = toml::Value::String(username.to_string()).to_string();
+    TEMPLATE.replacen("username = \"\"", &format!("username = {}", quoted), 1)
+}
+
+/// Writes the template to `path` unless a file already exists there.
+/// Returns whether a file was created.
+pub fn init_at(path: &Path, username: &str) -> std::io::Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // create_new: never clobber a file that appeared in the meantime.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    std::io::Write::write_all(&mut f, template_for(username).as_bytes())?;
+    Ok(true)
+}
+
+/// Sets `[startup] enabled` in an existing config, keeping comments and
+/// formatting intact.
+pub fn set_startup_enabled(contents: &str, enabled: bool) -> Result<String, String> {
+    let mut doc = contents
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    if !doc.contains_table("startup") {
+        doc["startup"] = toml_edit::table();
+    }
+    let table = doc["startup"]
+        .as_table_mut()
+        .ok_or("[startup] is not a table")?;
+    match table.get_mut("enabled").and_then(|i| i.as_value_mut()) {
+        Some(v) => {
+            let decor = v.decor().clone();
+            *v = toml_edit::Value::from(enabled);
+            *v.decor_mut() = decor;
+        }
+        None => {
+            table.insert("enabled", toml_edit::value(enabled));
+        }
+    }
+    Ok(doc.to_string())
+}
+
 pub fn parse(contents: &str) -> Result<Config, toml::de::Error> {
     toml::from_str::<Config>(contents)
 }
@@ -216,6 +268,62 @@ mod tests {
         assert_eq!(c.display.image_protocol, "auto");
         assert!(c.display.show_header && c.display.visuals);
         assert_eq!(c.cache.avatar_ttl_hours, 24);
+    }
+
+    #[test]
+    fn template_parses_to_the_defaults() {
+        let t = parse(TEMPLATE).unwrap();
+        let d = Config::default();
+        assert_eq!(t.display.image_protocol, d.display.image_protocol);
+        assert_eq!(t.display.max_repos, d.display.max_repos);
+        assert_eq!(t.startup.enabled, d.startup.enabled);
+        assert_eq!(t.startup.skip_ssh, d.startup.skip_ssh);
+        assert_eq!(t.startup.skip_multiplexer, d.startup.skip_multiplexer);
+        assert_eq!(t.startup.once_per_shell, d.startup.once_per_shell);
+        assert_eq!(t.cache.avatar_ttl_hours, d.cache.avatar_ttl_hours);
+        assert!(t.github_token.is_none());
+    }
+
+    #[test]
+    fn template_username_is_escaped() {
+        let c = parse(&template_for("we\"ird")).unwrap();
+        assert_eq!(c.username, "we\"ird");
+    }
+
+    #[test]
+    fn toggling_startup_keeps_comments() {
+        let off = set_startup_enabled(TEMPLATE, false).unwrap();
+        assert!(!parse(&off).unwrap().startup.enabled);
+        assert!(off.contains("# ghfetch configuration"));
+        assert!(off.contains("skip_ssh = true             # stay quiet in SSH sessions"));
+        assert_eq!(off.lines().count(), TEMPLATE.lines().count());
+        let on = set_startup_enabled(&off, true).unwrap();
+        assert_eq!(on, TEMPLATE);
+        // Old configs without a [startup] table get one.
+        let added = set_startup_enabled("username = \"x\"\n", false).unwrap();
+        assert!(!parse(&added).unwrap().startup.enabled);
+        assert!(set_startup_enabled("not = [valid", true).is_err());
+    }
+
+    #[test]
+    fn init_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("ghfetch-cfg-{}", std::process::id()));
+        let path = dir.join("sub/config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(init_at(&path, "me").unwrap());
+        assert_eq!(
+            parse(&std::fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .username,
+            "me"
+        );
+        std::fs::write(&path, "username = \"mine\"\n").unwrap();
+        assert!(!init_at(&path, "other").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "username = \"mine\"\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

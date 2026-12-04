@@ -1,36 +1,55 @@
 # ghfetch configuration
+# Location: ~/.config/ghfetch/config.toml (or pass --config / set GHFETCH_CONFIG)
+# Every key is optional; anything left out uses the default shown here.
 
+# GitHub login. When empty, ghfetch reads `git config --global github.user`
+# and then the GitHub CLI's hosts.yml (no network involved).
 username = ""
 
-[display]
-# Set to false to hide sections
-show_avatar = true
-show_system_info = true
-show_header = false
-show_greeting = false
-show_contributions = true
-show_profile_info = false
-show_top_repos = true
+# A token is optional: public data works without one. It raises the API
+# rate limit and enables the GraphQL contribution calendar. Prefer the
+# GITHUB_TOKEN / GH_TOKEN environment variables or the private token file
+# (~/.config/ghfetch/token, mode 600) over writing it here.
+# github_token = ""
 
-# Avatar rendering mode: "auto", "truecolor", "256", "16", "ascii"
-# auto: detect terminal capabilities
-# truecolor: 24-bit RGB colors (best quality)
-# 256: 256 color palette (good compatibility)
-# 16: basic 16 colors (maximum compatibility)
-# ascii: ASCII art characters (works everywhere)
+[display]
+show_avatar = true
+show_header = true          # username, name, bio, location...
+show_system_info = true
+show_profile_info = true    # GitHub stats: followers, repos, stars, languages, streak
+show_top_repos = true
+show_contributions = true
+show_greeting = false       # "Buenos días, <name>" above the header
+
+# How the avatar is drawn:
+#   auto   - inline image when the terminal supports it, otherwise text
+#   kitty  - kitty graphics protocol (kitty, Ghostty)
+#   sixel  - sixel (foot, WezTerm, Konsole, iTerm2)
+#   iterm2 - iTerm2 inline images (iTerm2, WezTerm)
+#   blocks - colored half-block text, never an image
+#   ascii  - plain ASCII characters
+# Images are never sent when output is piped or redirected.
+image_protocol = "auto"
+
+# Color depth for the text avatar: auto, truecolor, 256, 16, ascii.
+# Setting anything but "auto" also means "use a text avatar".
 avatar_mode = "auto"
 
-# Avatar width in characters (auto-detected if not set)
+# Avatar width in cells. Leave unset to size it to the info column.
 # avatar_width = 30
 
-# Use Nerd Font icons instead of ghost emojis
-nerd_font_icons = false
+visuals = true              # usage bars and the palette strip
+nerd_font_icons = false     # icons before labels (needs a Nerd Font)
+max_contrib_weeks = 53      # fewer are shown if the terminal is narrower
+max_repos = 5
+repo_descriptions = false
 
-# Max weeks to show in contribution graph
-max_contrib_weeks = 53
+# System rows, in order. Available: os, host, kernel, uptime, packages,
+# shell, terminal, wm, de, cpu, gpu, memory, disk, display
+# system_fields = ["os", "kernel", "uptime", "packages", "shell", "terminal", "wm", "cpu", "gpu", "memory", "disk"]
 
 [profile]
-# Control which profile information to show (when show_profile_info = true)
+# Pieces of the GitHub profile to show.
 show_bio = true
 show_location = true
 show_company = true
@@ -44,40 +63,23 @@ show_public_gists = true
 show_hireable = true
 
 [cache]
-# Cache TTL in hours
+# Hours before data is considered stale. Stale data is still shown when
+# the network is unavailable, and refreshed in the background at startup.
 avatar_ttl_hours = 24
 profile_ttl_hours = 1
 contributions_ttl_hours = 2
-
-# Cache directory (relative paths resolve from $HOME)
+# Relative paths are resolved from $HOME; ".cache/ghfetch" follows XDG_CACHE_HOME.
 cache_dir = ".cache/ghfetch"
 
-# GitHub token for higher API rate limits (optional)
-# Set via GITHUB_TOKEN env var or here
-# github_token = "ghp_xxxxxxxxxxxx"
+[startup]
+# Run automatically in new interactive terminals (needs the shell hook:
+# `ghfetch --install-startup`). Toggle with --enable-startup / --disable-startup.
+enabled = true
+skip_ssh = true             # stay quiet in SSH sessions
+skip_multiplexer = false    # set true to skip tmux / zellij / screen panes
+once_per_shell = true       # nested shells and re-sourced rc files don't repeat it
 
-[icons]
-# Override the default ghost icon (emoji or Nerd Font glyph)
-# ghost = "👻"
-
-# Override specific section icons (used when nerd_font_icons = true)
 [icons.overrides]
-# os = "󰻀"
-# kernel = "󰌽"
-# cpu = "󰻠"
-# ram = "󰘚"
-# disk = "󰋊"
-# packages = "󰏖"
-# shell = ""
-# terminal = ""
-# de = "󰇄"
-# wm = ""
-# resolution = "󰹑"
-# uptime = "󰅐"
-# arch = "󰘣"
-# user = "󰀄"
-# location = "󰍃"
-# company = "󰅩"
-# blog = "󰖟"
-# twitter = "󰕄"
-# repo = "󰹧"
+# Replace the Nerd Font glyph for any label (with nerd_font_icons = true).
+# os = ""
+# cpu = ""

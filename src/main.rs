@@ -118,6 +118,19 @@ struct Cli {
     #[arg(long, conflicts_with = "install_startup")]
     uninstall_startup: bool,
 
+    /// Turn the automatic startup run on in the config file
+    #[arg(long)]
+    enable_startup: bool,
+
+    /// Turn the automatic startup run off in the config file (the shell
+    /// hook stays, but does nothing)
+    #[arg(long, conflicts_with = "enable_startup")]
+    disable_startup: bool,
+
+    /// Create a commented config file (never overwrites an existing one)
+    #[arg(long)]
+    init_config: bool,
+
     /// Print terminal compatibility diagnostics and exit
     #[arg(long)]
     doctor: bool,
@@ -212,6 +225,44 @@ fn apply_flags(cli: &Cli, config: &mut config::Config) {
     if cli.no_visuals {
         d.visuals = false;
     }
+}
+
+/// `--init-config`, `--enable-startup`, `--disable-startup`.
+fn config_command(cli: &Cli) -> Result<(), String> {
+    let path = config::config_path().ok_or("cannot determine the config directory")?;
+    let user = cli
+        .username
+        .clone()
+        .or_else(detect_github_user)
+        .unwrap_or_default();
+    let created =
+        config::init_at(&path, &user).map_err(|e| format!("{}: {}", path.display(), e))?;
+    if cli.init_config {
+        if created {
+            println!("ghfetch: created {}", path.display());
+        } else {
+            println!("ghfetch: {} already exists; left untouched", path.display());
+        }
+    }
+    if cli.enable_startup || cli.disable_startup {
+        let enabled = cli.enable_startup;
+        let current =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        let next = config::set_startup_enabled(&current, enabled)
+            .map_err(|e| format!("{}: {}", path.display(), e))?;
+        if next != current {
+            std::fs::write(&path, next).map_err(|e| format!("{}: {}", path.display(), e))?;
+        }
+        println!(
+            "ghfetch: startup {} in {}",
+            if enabled { "enabled" } else { "disabled" },
+            path.display()
+        );
+        if enabled && integration::installed_shells().is_empty() {
+            println!("ghfetch: no shell hook yet; run `ghfetch --install-startup`");
+        }
+    }
+    Ok(())
 }
 
 /// Re-downloads every GitHub resource quietly. A lock file keeps several
@@ -400,6 +451,14 @@ fn main() {
                 eprintln!("ghfetch: {}", e);
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+
+    if cli.init_config || cli.enable_startup || cli.disable_startup {
+        if let Err(e) = config_command(&cli) {
+            eprintln!("ghfetch: {}", e);
+            std::process::exit(1);
         }
         return;
     }
