@@ -124,6 +124,19 @@ impl Cache {
         let _ = std::fs::remove_file(self.path(name, "lock"));
     }
 
+    /// Removes entries whose key starts with `prefix` (used to keep only the
+    /// latest pre-rendered avatar).
+    pub fn remove_prefix(&self, prefix: &str) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// Removes every cache file ghfetch created. Returns the number removed.
     pub fn clear(&self) -> std::io::Result<usize> {
         let mut removed = 0;
@@ -171,6 +184,9 @@ mod tests {
         let e = c.read::<Vec<u32>>("profile_x", 0).unwrap();
         assert!(!e.fresh);
         assert_eq!(e.value, vec![1, 2, 3]);
+        c.set_raw("art_a", b"1");
+        c.remove_prefix("art_");
+        assert!(c.read_raw("art_a", 1).is_none());
         c.set_raw("img", b"abc");
         assert_eq!(c.read_raw("img", 1).unwrap().value, b"abc");
         assert_eq!(c.clear().unwrap(), 2);

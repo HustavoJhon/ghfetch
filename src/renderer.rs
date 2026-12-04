@@ -36,6 +36,10 @@ const MAX_AVATAR_COLS: usize = 44;
 /// How the avatar ends up on screen.
 pub enum AvatarBlock {
     Text(AvatarArt),
+    /// Escape sequence drawing an image exactly `cols` x `rows` cells.
+    Image {
+        escape: String,
+    },
 }
 
 pub struct Frame {
@@ -125,6 +129,28 @@ pub fn render(
     out.push('\n');
     let margin = " ".repeat(MARGIN);
     match &avatar {
+        Some((AvatarBlock::Image { escape }, cols, _)) => {
+            // Reserve the rows first so drawing never scrolls the screen
+            // under the image, then draw it from a saved cursor position.
+            for _ in 0..block_rows {
+                out.push('\n');
+            }
+            out.push_str(&format!("\x1b[{}A", block_rows));
+            out.push_str("\x1b7");
+            if MARGIN > 0 {
+                out.push_str(&format!("\x1b[{}C", MARGIN));
+            }
+            out.push_str(escape);
+            out.push_str("\x1b8");
+            let skip = MARGIN + cols + GAP;
+            for r in 0..block_rows {
+                if let Some(line) = info.get(r) {
+                    out.push_str(&format!("\x1b[{}C", skip));
+                    out.push_str(&line.text);
+                }
+                out.push('\n');
+            }
+        }
         Some((AvatarBlock::Text(art), cols, _)) => {
             for r in 0..block_rows {
                 out.push_str(&margin);
@@ -993,6 +1019,47 @@ mod tests {
         f.rows = 60;
         let out = render(&input, &f, &mut |_, _| None);
         assert!(out.contains("Contributions"));
+    }
+
+    #[test]
+    fn image_avatar_reserves_rows_and_uses_cursor_movement() {
+        let cfg = Config::default();
+        let sys = system();
+        let input = Input {
+            config: &cfg,
+            username: "u",
+            system: Some(&sys),
+            profile: None,
+            repos: None,
+            contributions: None,
+            has_avatar: true,
+            remote_note: None,
+        };
+        let mut boxed = (0, 0);
+        let out = render(
+            &input,
+            &frame(120, 40, Painter::new(ColorSupport::TrueColor)),
+            &mut |c, r| {
+                boxed = (c, r);
+                Some(AvatarBlock::Image {
+                    escape: "<IMG>".into(),
+                })
+            },
+        );
+        let (c, r) = boxed;
+        assert!(c >= 4 && r >= MIN_AVATAR_ROWS);
+        // N rows are reserved, the cursor goes up N, the image is drawn from
+        // a saved position, and exactly N rows (+ trailing blank) follow.
+        let (before, after) = out.split_once("\x1b[").unwrap();
+        let up: usize = after.split_once('A').unwrap().0.parse().unwrap();
+        assert!(up >= r);
+        assert_eq!(before.matches('\n').count(), 1 + up);
+        assert!(out.contains(&format!("\x1b[{}A\x1b7\x1b[1C<IMG>\x1b8", up)));
+        let tail = out.split_once("<IMG>\x1b8").unwrap().1;
+        assert_eq!(tail.matches('\n').count(), up + 1);
+        assert!(out.contains(&format!("\x1b[{}C", MARGIN + c + GAP)));
+        // The image area is skipped with cursor movement, never overwritten.
+        assert!(!out.contains(&" ".repeat(c)));
     }
 
     #[test]

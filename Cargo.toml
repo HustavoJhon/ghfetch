@@ -15,6 +15,7 @@ ureq = { version = "2", features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 libc = "0.2"
+color_quant = "1.1"
 dirs = "5"
 chrono = "0.4"
 

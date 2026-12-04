@@ -322,6 +322,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "color_quant",
  "dirs",
  "image",
  "libc",

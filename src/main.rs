@@ -5,6 +5,7 @@ mod contributions;
 mod doctor;
 mod fetch;
 mod github;
+mod graphics;
 mod greeting;
 mod process;
 mod renderer;
@@ -260,9 +261,102 @@ fn parse_gh_hosts_user(yaml: &str) -> Option<String> {
 
 /// Writes the whole frame in one call; a closed pipe (`ghfetch | head`) is
 /// not an error worth reporting.
-fn write_out(s: &str) {
+///
+/// While an inline image is being written, interrupt/suspend signals are
+/// held back: a half-written graphics sequence would leave the terminal
+/// swallowing everything after it. Pending signals fire right after.
+fn write_out(s: &str, graphics: bool) {
+    #[cfg(unix)]
+    let _guard = graphics.then(SignalBlock::new);
+    #[cfg(not(unix))]
+    let _ = graphics;
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(s.as_bytes()).and_then(|_| out.flush());
+}
+
+#[cfg(unix)]
+struct SignalBlock(libc::sigset_t);
+
+#[cfg(unix)]
+impl SignalBlock {
+    fn new() -> Self {
+        // SAFETY: plain libc signal-mask manipulation on initialised sets.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            let mut old: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGTERM] {
+                libc::sigaddset(&mut set, sig);
+            }
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+            SignalBlock(old)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SignalBlock {
+    fn drop(&mut self) {
+        // SAFETY: restores the mask saved in `new`.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
+}
+
+/// FNV-1a: a cheap content hash for cache keys (not for security).
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf29ce484222325, |h, b| {
+        (h ^ *b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+/// Builds the avatar for a `cols` x `rows` box, reusing a pre-rendered copy
+/// when the same avatar was already drawn at that size.
+fn build_avatar(
+    bytes: &[u8],
+    mode: AvatarMode,
+    caps: &terminal::Capabilities,
+    cache: &cache::Cache,
+    cols: usize,
+    rows: usize,
+) -> Option<renderer::AvatarBlock> {
+    use renderer::AvatarBlock;
+    let tag = match mode {
+        AvatarMode::Image(p) => {
+            let (w, h) = caps.cell_px.unwrap_or(graphics::FALLBACK_CELL);
+            format!("{}_{}x{}", p.name(), w, h)
+        }
+        AvatarMode::Blocks(c) => format!("{:?}", c).to_ascii_lowercase(),
+        AvatarMode::Ascii => "ascii".to_string(),
+    };
+    let key = format!("art_{}_{}x{}_{:016x}", tag, cols, rows, fnv1a(bytes));
+    let as_block = |data: String| match mode {
+        AvatarMode::Image(_) => AvatarBlock::Image { escape: data },
+        _ => AvatarBlock::Text(avatar::AvatarArt {
+            lines: data.split('\n').map(str::to_string).collect(),
+        }),
+    };
+    if let Some(hit) = cache.read_raw(&key, u64::MAX) {
+        if let Ok(data) = String::from_utf8(hit.value) {
+            return Some(as_block(data));
+        }
+    }
+
+    let img = avatar::decode(bytes)?;
+    let text = |color| {
+        avatar::render_text(&img, cols, rows, color)
+            .lines
+            .join("\n")
+    };
+    let data = match mode {
+        AvatarMode::Image(p) => graphics::encode(p, &img, cols, rows, caps.cell_px)?,
+        AvatarMode::Blocks(c) => text(c),
+        AvatarMode::Ascii => text(ColorSupport::Ascii),
+    };
+    cache.remove_prefix("art_");
+    cache.set_raw(&key, data.as_bytes());
+    Some(as_block(data))
 }
 
 fn main() {
@@ -333,7 +427,8 @@ fn main() {
     } else {
         github::FetchPolicy::Normal
     };
-    let client = github::GitHubClient::new(config.github_token.clone(), cache, policy, false);
+    let client =
+        github::GitHubClient::new(config.github_token.clone(), cache.clone(), policy, false);
     let wanted = wanted(&config);
     let (remote, system) = std::thread::scope(|s| {
         let sys = config
@@ -357,17 +452,19 @@ fn main() {
         ColorWhen::Auto => theme::Painter::plain(),
     };
 
-    let decoded = remote.avatar.as_deref().and_then(avatar::decode);
+    let mut drew_image = false;
     let mut make_avatar = |cols: usize, rows: usize| -> Option<renderer::AvatarBlock> {
-        let img = decoded.as_ref()?;
-        let color = match avatar_mode {
-            AvatarMode::Ascii => ColorSupport::Ascii,
-            AvatarMode::Blocks(c) => c,
-            AvatarMode::Image(_) => caps.color,
-        };
-        Some(renderer::AvatarBlock::Text(avatar::render_text(
-            img, cols, rows, color,
-        )))
+        let bytes = remote.avatar.as_deref()?;
+        let block = build_avatar(bytes, avatar_mode, &caps, &cache, cols, rows).or_else(|| {
+            // An image that cannot be encoded falls back to text.
+            let fallback = match caps.color {
+                ColorSupport::Ascii => AvatarMode::Ascii,
+                c => AvatarMode::Blocks(c),
+            };
+            build_avatar(bytes, fallback, &caps, &cache, cols, rows)
+        })?;
+        drew_image = matches!(block, renderer::AvatarBlock::Image { .. });
+        Some(block)
     };
 
     let input = renderer::Input {
@@ -377,7 +474,7 @@ fn main() {
         profile: remote.profile.as_ref(),
         repos: remote.repos.as_deref(),
         contributions: remote.contributions.as_ref(),
-        has_avatar: decoded.is_some(),
+        has_avatar: remote.avatar.is_some(),
         remote_note: remote
             .profile
             .is_none()
@@ -392,7 +489,7 @@ fn main() {
         today: chrono::Local::now().date_naive(),
     };
     let output = renderer::render(&input, &frame, &mut make_avatar);
-    write_out(&output);
+    write_out(&output, drew_image);
 
     if cli.timing {
         eprintln!(
@@ -411,6 +508,12 @@ mod tests {
         let yaml = "github.com:\n    git_protocol: ssh\n    users:\n        Someone:\n    user: Someone\nghe.corp:\n    user: other\n";
         assert_eq!(parse_gh_hosts_user(yaml).as_deref(), Some("Someone"));
         assert_eq!(parse_gh_hosts_user("ghe.corp:\n    user: x\n"), None);
+    }
+
+    #[test]
+    fn fnv_hash_is_stable() {
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
+        assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
     }
 
     #[test]
