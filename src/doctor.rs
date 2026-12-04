@@ -89,6 +89,22 @@ pub fn report(
         ("avatar renderer", avatar_mode_name(mode)),
         ("config", config_path),
         ("cache", config.cache.cache_dir.clone()),
+        ("startup hooks", {
+            let hooks = crate::integration::installed_shells();
+            if hooks.is_empty() {
+                "none installed (ghfetch --install-startup)".to_string()
+            } else {
+                hooks
+                    .iter()
+                    .map(|(s, p)| format!("{} ({})", s.name(), p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }),
+        (
+            "startup enabled",
+            yes_no(config.startup.enabled).to_string(),
+        ),
         (
             "startup here",
             match startup {

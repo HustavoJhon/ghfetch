@@ -7,6 +7,7 @@ mod fetch;
 mod github;
 mod graphics;
 mod greeting;
+mod integration;
 mod process;
 mod renderer;
 mod startup;
@@ -102,6 +103,20 @@ struct Cli {
     /// non-interactive, nested, SSH or embedded terminals
     #[arg(long)]
     startup: bool,
+
+    /// Add the startup hook to your shell: auto (default), zsh, bash, fish
+    /// or all
+    #[arg(
+        long,
+        value_name = "SHELL",
+        num_args = 0..=1,
+        default_missing_value = "auto"
+    )]
+    install_startup: Option<String>,
+
+    /// Remove the startup hook from every shell startup file
+    #[arg(long, conflicts_with = "install_startup")]
+    uninstall_startup: bool,
 
     /// Print terminal compatibility diagnostics and exit
     #[arg(long)]
@@ -373,6 +388,21 @@ fn main() {
         std::env::set_var("GHFETCH_CONFIG", p);
     }
     let mut config = config::load();
+
+    if cli.install_startup.is_some() || cli.uninstall_startup {
+        let result = match cli.install_startup.as_deref() {
+            Some(which) => integration::install_cmd(which),
+            None => integration::uninstall_cmd(),
+        };
+        match result {
+            Ok(lines) => lines.iter().for_each(|l| println!("ghfetch: {}", l)),
+            Err(e) => {
+                eprintln!("ghfetch: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if cli.clear_cache {
         let cache = cache::Cache::new(&config.cache.cache_dir);
