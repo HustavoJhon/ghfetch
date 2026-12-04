@@ -1,10 +1,16 @@
-use sysinfo::System;
+//! Local system information.
+//!
+//! Everything here is read from the kernel / filesystem directly. Subprocesses
+//! are only used as a last resort on platforms without a file-based source.
+
+use crate::process;
+use std::path::Path;
+use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
 pub struct SystemInfo {
-    #[allow(dead_code)]
-    pub os: String,
     pub os_pretty: String,
+    pub arch: String,
     pub kernel: String,
     pub hostname: String,
     pub cpu: String,
@@ -19,301 +25,544 @@ pub struct SystemInfo {
     pub wm: String,
     pub resolution: String,
     pub uptime: String,
-    pub arch: String,
     pub packages: String,
 }
 
-fn get_linux_distro() -> (String, String) {
-    if let Ok(contents) = std::fs::read_to_string("/etc/os-release") {
-        let mut name = String::new();
-        let mut pretty = String::new();
-        for line in contents.lines() {
-            if line.starts_with("ID=") {
-                name = line.trim_start_matches("ID=").trim_matches('"').to_string();
-            }
-            if line.starts_with("PRETTY_NAME=") {
-                pretty = line
-                    .trim_start_matches("PRETTY_NAME=")
-                    .trim_matches('"')
-                    .to_string();
-            }
-        }
-        if !pretty.is_empty() {
-            return (name, pretty);
-        }
-        if !name.is_empty() {
-            return (name.clone(), name);
-        }
-    }
+pub fn gather() -> SystemInfo {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
-    if let Ok(out) = std::process::Command::new("lsb_release")
-        .args(["-ds"])
-        .output()
-    {
-        let s = String::from_utf8_lossy(&out.stdout)
-            .trim_matches('"')
-            .to_string();
-        if !s.is_empty() {
-            let id = s
-                .split_whitespace()
-                .next()
-                .unwrap_or("linux")
-                .to_lowercase();
-            return (id, s);
-        }
-    }
+    let sys = System::new_with_specifics(
+        RefreshKind::new()
+            .with_memory(MemoryRefreshKind::new().with_ram())
+            .with_cpu(CpuRefreshKind::new()),
+    );
 
-    ("linux".to_string(), "Linux".to_string())
+    let ancestors = process::ancestors(12);
+    let (disk_used, disk_total) = disk_usage();
+    let wm = window_manager();
+    let desktop_env = desktop_env();
+
+    SystemInfo {
+        os_pretty: os_pretty(),
+        arch: std::env::consts::ARCH.to_string(),
+        kernel: System::kernel_version().unwrap_or_else(unknown),
+        hostname: System::host_name().unwrap_or_else(unknown),
+        cpu: cpu_name(&sys),
+        gpu: gpu(),
+        ram_used: sys.used_memory(),
+        ram_total: sys.total_memory(),
+        disk_used,
+        disk_total,
+        shell: shell(&ancestors),
+        terminal: terminal(&ancestors),
+        desktop_env,
+        wm,
+        resolution: resolution(),
+        uptime: format_uptime(System::uptime()),
+        packages: packages(),
+    }
 }
 
-fn get_packages() -> String {
-    let mut counts = Vec::new();
+fn unknown() -> String {
+    "Unknown".to_string()
+}
+
+// ---------------------------------------------------------------- OS
+
+fn os_pretty() -> String {
+    if cfg!(target_os = "linux") {
+        for path in ["/etc/os-release", "/usr/lib/os-release"] {
+            if let Ok(contents) = std::fs::read_to_string(path) {
+                if let Some(name) = parse_os_release(&contents) {
+                    return name;
+                }
+            }
+        }
+        return "Linux".to_string();
+    }
+    let name = sysinfo::System::name().unwrap_or_else(unknown);
+    match sysinfo::System::os_version() {
+        Some(v) => format!("{} {}", name, v),
+        None => name,
+    }
+}
+
+pub fn parse_os_release(contents: &str) -> Option<String> {
+    let mut name = None;
+    let mut pretty = None;
+    for line in contents.lines() {
+        if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+            pretty = Some(v.trim_matches('"').to_string());
+        } else if let Some(v) = line.strip_prefix("NAME=") {
+            name = Some(v.trim_matches('"').to_string());
+        }
+    }
+    pretty.or(name).filter(|s| !s.is_empty())
+}
+
+// ---------------------------------------------------------------- CPU
+
+fn cpu_name(sys: &sysinfo::System) -> String {
+    let cpus = sys.cpus();
+    let Some(first) = cpus.first() else {
+        return unknown();
+    };
+    let brand = clean_cpu_brand(first.brand());
+    if brand.is_empty() {
+        return unknown();
+    }
+    format!("{} ({})", brand, cpus.len())
+}
+
+pub fn clean_cpu_brand(brand: &str) -> String {
+    let mut s = brand
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .replace(" CPU", "")
+        .replace(" Processor", "");
+    if let Some(at) = s.find(" @ ") {
+        s.truncate(at);
+    }
+    for suffix in [" with Radeon Graphics", " w/ Radeon Graphics"] {
+        if let Some(pos) = s.find(suffix) {
+            s.truncate(pos);
+        }
+    }
+    s.split_whitespace()
+        .filter(|w| {
+            // "6-Core", "8-Core" ... add nothing next to the thread count.
+            !w.strip_suffix("-Core")
+                .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---------------------------------------------------------------- GPU
+
+fn gpu() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let names = linux_gpus();
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+        if let Some(name) = lspci_gpu() {
+            return name;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("system_profiler")
+            .arg("SPDisplaysDataType")
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for line in s.lines() {
+                if let Some(v) = line.trim().strip_prefix("Chipset Model:") {
+                    return v.trim().to_string();
+                }
+            }
+        }
+    }
+    unknown()
+}
+
+/// GPUs from `/sys/bus/pci/devices`, named through the hwdata `pci.ids` file.
+#[cfg(target_os = "linux")]
+fn linux_gpus() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
+        return Vec::new();
+    };
+    let mut ids: Vec<(u16, u16)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let class = read_trim(&dir.join("class")).unwrap_or_default();
+        // 0x03xxxx = display controller (VGA, 3D, other).
+        if !class.starts_with("0x03") {
+            continue;
+        }
+        let vendor = read_hex(&dir.join("vendor"));
+        let device = read_hex(&dir.join("device"));
+        if let (Some(v), Some(d)) = (vendor, device) {
+            if !ids.contains(&(v, d)) {
+                ids.push((v, d));
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let db = [
+        "/usr/share/hwdata/pci.ids",
+        "/usr/share/misc/pci.ids",
+        "/usr/share/pci.ids",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
+    ids.iter()
+        .map(|&(v, d)| {
+            db.as_deref()
+                .and_then(|db| pci_lookup(db, v, d))
+                .map(|(vendor, device)| pretty_gpu_name(&vendor, &device))
+                .unwrap_or_else(|| format!("{} [{:04x}:{:04x}]", vendor_short(v, ""), v, d))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn read_hex(path: &Path) -> Option<u16> {
+    let s = read_trim(path)?;
+    u16::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+}
+
+fn read_trim(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// Looks up `(vendor name, device name)` in a pci.ids database.
+pub fn pci_lookup(db: &str, vendor: u16, device: u16) -> Option<(String, String)> {
+    let vendor_hex = format!("{:04x}", vendor);
+    let device_hex = format!("{:04x}", device);
+    let mut vendor_name: Option<&str> = None;
+    for line in db.lines() {
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        if !line.starts_with('\t') {
+            if vendor_name.is_some() {
+                break; // left the vendor block without finding the device
+            }
+            if line.starts_with(&vendor_hex) {
+                vendor_name = Some(line[4..].trim());
+            }
+            continue;
+        }
+        if let Some(vn) = vendor_name {
+            if !line.starts_with("\t\t") {
+                let rest = &line[1..];
+                if rest.starts_with(&device_hex) {
+                    return Some((vn.to_string(), rest[4..].trim().to_string()));
+                }
+            }
+        }
+    }
+    vendor_name.map(|vn| (vn.to_string(), format!("Device {}", device_hex)))
+}
+
+fn vendor_short(id: u16, fallback: &str) -> String {
+    match id {
+        0x10de => "NVIDIA".into(),
+        0x1002 | 0x1022 => "AMD".into(),
+        0x8086 => "Intel".into(),
+        0x15ad => "VMware".into(),
+        0x1af4 => "Virtio".into(),
+        0x1234 => "QEMU".into(),
+        _ if !fallback.is_empty() => fallback.into(),
+        _ => "GPU".into(),
+    }
+}
+
+/// "NVIDIA Corporation" + "GA106 [GeForce RTX 3060]" -> "NVIDIA GeForce RTX 3060".
+pub fn pretty_gpu_name(vendor: &str, device: &str) -> String {
+    let vendor = if vendor.contains("NVIDIA") {
+        "NVIDIA"
+    } else if vendor.contains("AMD") || vendor.contains("ATI") {
+        "AMD"
+    } else if vendor.contains("Intel") {
+        "Intel"
+    } else {
+        vendor
+            .split_whitespace()
+            .next()
+            .unwrap_or(vendor)
+            .trim_end_matches(',')
+    };
+    let model = match (device.find('['), device.rfind(']')) {
+        (Some(a), Some(b)) if b > a => &device[a + 1..b],
+        _ => device,
+    };
+    // Some entries list several marketing names: "Radeon RX 6600/6600 XT".
+    let model = model.trim();
+    if model.starts_with(vendor) {
+        model.to_string()
+    } else {
+        format!("{} {}", vendor, model)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lspci_gpu() -> Option<String> {
+    let out = Command::new("lspci").arg("-mm").output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    for line in s.lines() {
+        if line.contains("VGA") || line.contains("3D") || line.contains("Display") {
+            let parts: Vec<&str> = line.split('"').collect();
+            if parts.len() >= 6 {
+                return Some(pretty_gpu_name(parts[3], parts[5]));
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- Disk
+
+#[cfg(unix)]
+fn disk_usage() -> (u64, u64) {
+    let path = std::ffi::CString::new("/").expect("static path");
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid NUL-terminated string and `st` is a properly
+    // sized, writable statvfs struct.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+        return (0, 0);
+    }
+    let frsize = st.f_frsize as u64;
+    let total = st.f_blocks as u64 * frsize;
+    let free = st.f_bfree as u64 * frsize;
+    (total.saturating_sub(free), total)
+}
+
+#[cfg(not(unix))]
+fn disk_usage() -> (u64, u64) {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .list()
+        .first()
+        .map(|d| {
+            (
+                d.total_space().saturating_sub(d.available_space()),
+                d.total_space(),
+            )
+        })
+        .unwrap_or((0, 0))
+}
+
+// ---------------------------------------------------------------- Shell / terminal
+
+fn shell(ancestors: &[String]) -> String {
+    if let Some(sh) = process::parent_shell(ancestors) {
+        return sh;
+    }
+    std::env::var("SHELL")
+        .ok()
+        .map(|s| process::normalize_name(&s).to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(unknown)
+}
+
+fn terminal(ancestors: &[String]) -> String {
+    let env = |k: &str| std::env::var(k).ok();
+    if let Some(tp) = env("TERM_PROGRAM") {
+        return pretty_terminal_name(&tp);
+    }
+    if let Some(name) = process::terminal_ancestor(ancestors) {
+        return pretty_terminal_name(&name);
+    }
+    env("TERM").unwrap_or_else(unknown)
+}
+
+pub fn pretty_terminal_name(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let pretty = match lower.as_str() {
+        "kitty" => "kitty",
+        "foot" | "footclient" => "foot",
+        "alacritty" => "Alacritty",
+        "ghostty" => "Ghostty",
+        "wezterm" | "wezterm-gui" => "WezTerm",
+        "iterm.app" => "iTerm2",
+        "apple_terminal" => "Terminal.app",
+        "vscode" | "code" => "VS Code",
+        "konsole" => "Konsole",
+        "gnome-terminal-" | "gnome-terminal-server" => "GNOME Terminal",
+        "xterm" => "xterm",
+        "tmux" | "tmux: server" => "tmux",
+        "sshd" | "sshd-session" => "SSH",
+        _ => return raw.to_string(),
+    };
+    pretty.to_string()
+}
+
+// ---------------------------------------------------------------- Desktop
+
+fn window_manager() -> String {
+    let has = |k: &str| std::env::var_os(k).is_some();
+    if has("HYPRLAND_INSTANCE_SIGNATURE") {
+        return "Hyprland".into();
+    }
+    if has("SWAYSOCK") {
+        return "Sway".into();
+    }
+    if has("NIRI_SOCKET") {
+        return "niri".into();
+    }
+    if cfg!(target_os = "macos") {
+        return "Quartz Compositor".into();
+    }
+    if let Ok(de) = std::env::var("XDG_CURRENT_DESKTOP") {
+        if !de.is_empty() {
+            return de;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if has("DISPLAY") && !has("WAYLAND_DISPLAY") {
+        if let Ok(out) = Command::new("wmctrl").arg("-m").output() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for line in s.lines() {
+                if let Some(v) = line.strip_prefix("Name:") {
+                    return v.trim().to_string();
+                }
+            }
+        }
+    }
+    unknown()
+}
+
+fn desktop_env() -> String {
+    for key in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        return "Aqua".into();
+    }
+    unknown()
+}
+
+fn resolution() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let modes = drm_modes();
+        if !modes.is_empty() {
+            return modes.join(", ");
+        }
+    }
+    unknown()
+}
+
+/// Preferred mode of each connected DRM output.
+#[cfg(target_os = "linux")]
+fn drm_modes() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut outputs: Vec<(String, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.contains('-') {
+            continue;
+        }
+        let dir = entry.path();
+        if read_trim(&dir.join("status")).as_deref() != Some("connected") {
+            continue;
+        }
+        if let Some(mode) = read_trim(&dir.join("modes"))
+            .and_then(|m| m.lines().next().map(str::to_string))
+            .filter(|m| !m.is_empty())
+        {
+            outputs.push((name, mode));
+        }
+    }
+    outputs.sort();
+    outputs.into_iter().map(|(_, m)| m).collect()
+}
+
+// ---------------------------------------------------------------- Packages
+
+fn packages() -> String {
+    let mut counts: Vec<(usize, &str)> = Vec::new();
+    let mut push = |n: usize, name| {
+        if n > 0 {
+            counts.push((n, name));
+        }
+    };
 
     if cfg!(target_os = "linux") {
-        if let Ok(out) = std::process::Command::new("pacman").args(["-Qq"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (pacman)", count));
-            }
+        push(count_dirs("/var/lib/pacman/local"), "pacman");
+        push(
+            count_matching_lines("/var/lib/dpkg/status", |l| {
+                l == "Status: install ok installed"
+            }),
+            "dpkg",
+        );
+        push(
+            count_matching_lines("/lib/apk/db/installed", |l| l.starts_with("P:")),
+            "apk",
+        );
+        if Path::new("/var/lib/rpm").is_dir() {
+            push(count_command_lines("rpm", &["-qa"]), "rpm");
         }
-
-        if let Ok(out) = std::process::Command::new("dpkg")
-            .args(["--get-selections"])
-            .output()
-        {
-            let count = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| l.contains("\tinstall"))
-                .count();
-            if count > 0 {
-                counts.push(format!("{} (dpkg)", count));
-            }
+        if Path::new("/var/db/xbps").is_dir() {
+            push(count_command_lines("xbps-query", &["-l"]), "xbps");
         }
-
-        if let Ok(out) = std::process::Command::new("rpm").args(["-qa"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (rpm)", count));
-            }
-        }
-
-        if let Ok(out) = std::process::Command::new("apk").args(["info"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (apk)", count));
-            }
-        }
-
-        if let Ok(out) = std::process::Command::new("xbps-query")
-            .args(["-l"])
-            .output()
-        {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (xbps)", count));
-            }
-        }
-
-        if let Ok(out) = std::process::Command::new("nix-env").args(["-q"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (nix)", count));
-            }
-        }
-
-        if let Ok(out) = std::process::Command::new("flatpak")
-            .args(["list"])
-            .output()
-        {
-            let count = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .count()
-                .saturating_sub(1);
-            if count > 0 {
-                counts.push(format!("{} (flatpak)", count));
-            }
-        }
-
-        if let Ok(out) = std::process::Command::new("snap").args(["list"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .count()
-                .saturating_sub(1);
-            if count > 0 {
-                counts.push(format!("{} (snap)", count));
-            }
-        }
+        let home = dirs::home_dir().unwrap_or_default();
+        push(
+            count_dirs("/var/lib/flatpak/app") + count_dirs(home.join(".local/share/flatpak/app")),
+            "flatpak",
+        );
+        push(
+            std::fs::read_dir("/snap")
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| {
+                            let n = e.file_name();
+                            n != "bin" && n != "README" && e.path().is_dir()
+                        })
+                        .count()
+                })
+                .unwrap_or(0),
+            "snap",
+        );
     } else if cfg!(target_os = "macos") {
-        if let Ok(out) = std::process::Command::new("brew").args(["list"]).output() {
-            let count = String::from_utf8_lossy(&out.stdout).lines().count();
-            if count > 0 {
-                counts.push(format!("{} (brew)", count));
-            }
-        }
+        push(
+            count_dirs("/opt/homebrew/Cellar") + count_dirs("/usr/local/Cellar"),
+            "brew",
+        );
     }
 
     if counts.is_empty() {
-        "Unknown".to_string()
-    } else {
-        counts.join(", ")
+        return unknown();
     }
+    counts
+        .iter()
+        .map(|(n, name)| format!("{} ({})", n, name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-fn get_desktop_env() -> String {
-    if let Ok(de) = std::env::var("XDG_CURRENT_DESKTOP") {
-        return de;
-    }
-    if let Ok(de) = std::env::var("DESKTOP_SESSION") {
-        return de;
-    }
-    if cfg!(target_os = "macos") {
-        return "Aqua".to_string();
-    }
-    if cfg!(target_os = "windows") {
-        return "Aero".to_string();
-    }
-    "Unknown".to_string()
+fn count_dirs<P: AsRef<Path>>(path: P) -> usize {
+    std::fs::read_dir(path)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0)
 }
 
-fn get_window_manager() -> String {
-    if let Ok(wm) = std::env::var("XDG_SESSION_TYPE") {
-        if wm == "wayland" {
-            if let Ok(wm) = std::env::var("XDG_CURRENT_DESKTOP") {
-                return wm;
-            }
-        }
-    }
-
-    if cfg!(target_os = "linux") {
-        if let Ok(out) = std::process::Command::new("wmctrl").args(["-m"]).output() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines() {
-                if line.starts_with("Name:") {
-                    return line.trim_start_matches("Name:").trim().to_string();
-                }
-            }
-        }
-    }
-
-    if cfg!(target_os = "macos") {
-        return "Quartz Compositor".to_string();
-    }
-
-    "Unknown".to_string()
+fn count_matching_lines(path: &str, pred: impl Fn(&str) -> bool) -> usize {
+    std::fs::read_to_string(path)
+        .map(|s| s.lines().filter(|l| pred(l)).count())
+        .unwrap_or(0)
 }
 
-fn get_gpu() -> String {
-    if cfg!(target_os = "linux") {
-        if let Ok(out) = std::process::Command::new("lspci").args(["-mm"]).output() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines() {
-                if line.contains("VGA") || line.contains("3D") || line.contains("Display") {
-                    let parts: Vec<&str> = line.split('"').collect();
-                    if parts.len() >= 4 {
-                        let gpu = parts[3].trim().to_string();
-                        if !gpu.is_empty() {
-                            return gpu.trim_start_matches("Intel Corporation ").to_string();
-                        }
-                    }
-                }
-            }
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Ok(out) = std::process::Command::new("system_profiler")
-            .args(["SPDisplaysDataType"])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("Chipset Model:") {
-                    return trimmed
-                        .strip_prefix("Chipset Model:")
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                }
-            }
-        }
-    } else if cfg!(target_os = "windows") {
-        if let Ok(out) = std::process::Command::new("wmic")
-            .args(["path", "win32_videocontroller", "get", "name"])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines().skip(1) {
-                let t = line.trim();
-                if !t.is_empty() && !t.eq_ignore_ascii_case("name") {
-                    return t.to_string();
-                }
-            }
-        }
-    }
-    "Unknown".to_string()
+fn count_command_lines(cmd: &str, args: &[&str]) -> usize {
+    Command::new(cmd)
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().count())
+        .unwrap_or(0)
 }
 
-fn get_resolution() -> String {
-    if cfg!(target_os = "linux") {
-        if let Ok(out) = std::process::Command::new("xrandr").output() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines() {
-                if line.contains(" connected") && !line.contains("disconnected") {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    for (i, p) in parts.iter().enumerate() {
-                        if p.contains('x') && p.contains('+') {
-                            let res = p.split('+').next().unwrap_or(p);
-                            let prev = if i > 0 { parts[i - 1] } else { "" };
-                            if prev.ends_with('x') || prev.parse::<i32>().is_ok() {
-                                continue;
-                            }
-                            return res.to_string();
-                        }
-                    }
-                }
-            }
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Ok(out) = std::process::Command::new("system_profiler")
-            .args(["SPDisplaysDataType"])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines() {
-                let t = line.trim();
-                if t.starts_with("Resolution:") {
-                    return t
-                        .strip_prefix("Resolution:")
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                }
-            }
-        }
-    } else if cfg!(target_os = "windows") {
-        if let Ok(out) = std::process::Command::new("wmic")
-            .args([
-                "path",
-                "Win32_VideoController",
-                "get",
-                "CurrentHorizontalResolution,CurrentVerticalResolution",
-            ])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout);
-            for line in s.lines().skip(1) {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    if let (Ok(w), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
-                        return format!("{}x{}", w, h);
-                    }
-                }
-            }
-        }
-    }
-    "Unknown".to_string()
-}
+// ---------------------------------------------------------------- Formatting
 
-fn format_uptime(secs: u64) -> String {
+pub fn format_uptime(secs: u64) -> String {
     let days = secs / 86400;
     let hours = (secs % 86400) / 3600;
     let mins = (secs % 3600) / 60;
@@ -326,7 +575,7 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub fn format_bytes(bytes: u64) -> String {
     let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut size = bytes as f64;
     let mut unit_idx = 0;
@@ -335,80 +584,6 @@ fn format_bytes(bytes: u64) -> String {
         unit_idx += 1;
     }
     format!("{:.1} {}", size, units[unit_idx])
-}
-
-pub fn gather() -> SystemInfo {
-    let mut sys = System::new_all();
-    sys.refresh_all();
-
-    let os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
-    let kernel = System::kernel_version().unwrap_or_else(|| "Unknown".to_string());
-    let hostname = System::host_name().unwrap_or_else(|| "Unknown".to_string());
-    let arch = std::env::consts::ARCH.to_string();
-
-    let (os_id, os_pretty) = if cfg!(target_os = "linux") {
-        get_linux_distro()
-    } else {
-        (os_name.clone(), os_name.clone())
-    };
-
-    let cpu = sys
-        .cpus()
-        .first()
-        .map(|c| c.brand().trim().to_string())
-        .unwrap_or_else(|| "Unknown".to_string());
-
-    let ram_used = sys.used_memory();
-    let ram_total = sys.total_memory();
-    let uptime = format_uptime(System::uptime());
-
-    let gpu = get_gpu();
-    let resolution = get_resolution();
-    let desktop_env = get_desktop_env();
-    let wm = get_window_manager();
-    let packages = get_packages();
-
-    let shell = std::env::var("SHELL")
-        .unwrap_or_default()
-        .split('/')
-        .next_back()
-        .unwrap_or("unknown")
-        .to_string();
-
-    let terminal = std::env::var("TERM").unwrap_or_else(|_| "unknown".to_string());
-
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mut disk_used = 0u64;
-    let mut disk_total = 0u64;
-    for d in disks.list() {
-        if cwd.starts_with(d.mount_point()) {
-            disk_used = d.total_space() - d.available_space();
-            disk_total = d.total_space();
-            break;
-        }
-    }
-
-    SystemInfo {
-        os: os_id,
-        os_pretty,
-        kernel,
-        hostname,
-        cpu,
-        gpu,
-        ram_used,
-        ram_total,
-        disk_used,
-        disk_total,
-        shell,
-        terminal,
-        desktop_env,
-        wm,
-        resolution,
-        uptime,
-        arch,
-        packages,
-    }
 }
 
 impl SystemInfo {
@@ -426,5 +601,60 @@ impl SystemInfo {
 
     pub fn disk_total_str(&self) -> String {
         format_bytes(self.disk_total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_release_prefers_pretty_name() {
+        let s = "NAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\nID=arch\n";
+        assert_eq!(parse_os_release(s).as_deref(), Some("Arch Linux"));
+        assert_eq!(parse_os_release("NAME=Foo\n").as_deref(), Some("Foo"));
+        assert_eq!(parse_os_release("ID=x\n"), None);
+    }
+
+    #[test]
+    fn cleans_cpu_brand() {
+        assert_eq!(
+            clean_cpu_brand("Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz"),
+            "Intel Core i7-8550U"
+        );
+        assert_eq!(
+            clean_cpu_brand("AMD Ryzen 7 5800H with Radeon Graphics"),
+            "AMD Ryzen 7 5800H"
+        );
+        assert_eq!(
+            clean_cpu_brand("AMD Ryzen 5 3600 6-Core Processor"),
+            "AMD Ryzen 5 3600"
+        );
+    }
+
+    #[test]
+    fn pci_lookup_finds_device_in_vendor_block() {
+        let db = "# comment\n10de  NVIDIA Corporation\n\t2504  GA106 [GeForce RTX 3060 Lite Hash Rate]\n\t\t1234 5678  Subsystem\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t73ff  Navi 23 [Radeon RX 6600/6600 XT/6600M]\n";
+        let (v, d) = pci_lookup(db, 0x10de, 0x2504).unwrap();
+        assert_eq!(
+            pretty_gpu_name(&v, &d),
+            "NVIDIA GeForce RTX 3060 Lite Hash Rate"
+        );
+        let (v, d) = pci_lookup(db, 0x1002, 0x73ff).unwrap();
+        assert_eq!(pretty_gpu_name(&v, &d), "AMD Radeon RX 6600/6600 XT/6600M");
+        assert!(pci_lookup(db, 0x8086, 0x0001).is_none());
+    }
+
+    #[test]
+    fn pretty_names_for_known_terminals() {
+        assert_eq!(pretty_terminal_name("ghostty"), "Ghostty");
+        assert_eq!(pretty_terminal_name("foot"), "foot");
+        assert_eq!(pretty_terminal_name("weird"), "weird");
+    }
+
+    #[test]
+    fn formats_values() {
+        assert_eq!(format_uptime(90061), "1d 1h 1m");
+        assert_eq!(format_bytes(1536), "1.5 KiB");
     }
 }

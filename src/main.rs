@@ -4,6 +4,7 @@ mod config;
 mod contributions;
 mod github;
 mod greeting;
+mod process;
 mod renderer;
 mod system;
 mod terminal;
