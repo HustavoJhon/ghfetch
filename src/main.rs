@@ -387,6 +387,8 @@ fn fnv1a(data: &[u8]) -> u64 {
     })
 }
 
+const ART_VERSION: u32 = 2;
+
 /// Builds the avatar for a `cols` x `rows` box, reusing a pre-rendered copy
 /// when the same avatar was already drawn at that size.
 fn build_avatar(
@@ -406,7 +408,16 @@ fn build_avatar(
         AvatarMode::Blocks(c) => format!("{:?}", c).to_ascii_lowercase(),
         AvatarMode::Ascii => "ascii".to_string(),
     };
-    let key = format!("art_{}_{}x{}_{:016x}", tag, cols, rows, fnv1a(bytes));
+    // Bump ART_VERSION whenever the encoders' output changes, so stale
+    // renderings are not reused (the "art_" prefix still prunes them).
+    let key = format!(
+        "art_v{}_{}_{}x{}_{:016x}",
+        ART_VERSION,
+        tag,
+        cols,
+        rows,
+        fnv1a(bytes)
+    );
     let as_block = |data: String| match mode {
         AvatarMode::Image(_) => AvatarBlock::Image { escape: data },
         _ => AvatarBlock::Text(avatar::AvatarArt {

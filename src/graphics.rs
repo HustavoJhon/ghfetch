@@ -136,7 +136,10 @@ pub fn sixel(img: &RgbImage) -> String {
     let colors = palette.len() / 3;
 
     let mut out = String::with_capacity((w * h) as usize / 2 + 4096);
-    let _ = write!(out, "\x1bPq\"1;1;{};{}", w, h);
+    // P2=1: pixels that are not drawn stay transparent. With the default
+    // (P2=0) terminals such as foot fill them with color register 0, which
+    // shows up as a black bar wherever the image does not cover its cells.
+    let _ = write!(out, "\x1bP0;1q\"1;1;{};{}", w, h);
     for i in 0..colors {
         let c = &palette[i * 3..i * 3 + 3];
         let pct = |v: u8| (v as u32 * 100 + 127) / 255;
@@ -272,7 +275,7 @@ mod tests {
     #[test]
     fn sixel_has_raster_attributes_bands_and_terminator() {
         let s = sixel(&gradient(13));
-        assert!(s.starts_with("\x1bPq\"1;1;13;13#0;2;"));
+        assert!(s.starts_with("\x1bP0;1q\"1;1;13;13#0;2;"));
         assert!(s.ends_with("-\x1b\\"));
         // 13 rows -> 3 bands of six pixels.
         assert_eq!(s.matches('-').count(), 3);
@@ -293,9 +296,9 @@ mod tests {
         }
         // 20x10 cells of 10x20 px = 200x200: sixel must be exactly that.
         let s = encode(ImageProtocol::Sixel, &img, 20, 10, Some((10, 20))).unwrap();
-        assert!(s.starts_with("\x1bPq\"1;1;200;200"));
+        assert!(s.starts_with("\x1bP0;1q\"1;1;200;200"));
         // A wide box keeps the avatar square.
         let s = encode(ImageProtocol::Sixel, &img, 30, 10, Some((10, 20))).unwrap();
-        assert!(s.starts_with("\x1bPq\"1;1;200;200"));
+        assert!(s.starts_with("\x1bP0;1q\"1;1;200;200"));
     }
 }
