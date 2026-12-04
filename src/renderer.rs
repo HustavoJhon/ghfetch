@@ -757,9 +757,20 @@ fn build_contributions(
     if grid.is_empty() {
         return grid;
     }
-    let grid_w = grid.iter().map(|l| l.width).max().unwrap_or(0);
-    let mut lines = vec![heading("Contributions", pal::GREEN, p, grid_w)];
-    lines.extend(contributions::summary(data, p, grid_w, today));
+    // "Contributions  3,052 in the last year · streak 4d · best 9d" on one
+    // line when it fits; the summary wraps below the title otherwise.
+    let mut head = Line::styled(p, Style::fg(pal::GREEN).bold(), "Contributions");
+    let room = width.saturating_sub(head.width + 2);
+    let inline = contributions::summary(data, p, room, today);
+    let mut lines = Vec::with_capacity(grid.len() + 2);
+    if inline.len() == 1 && inline[0].text.contains("in the last year") {
+        head.pad(2);
+        head.append(&inline[0]);
+        lines.push(head);
+    } else {
+        lines.push(head);
+        lines.extend(contributions::summary(data, p, width, today));
+    }
     lines.extend(grid);
     lines
 }

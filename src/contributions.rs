@@ -20,12 +20,25 @@ pub fn level_color(level: u8) -> Rgb {
     }
 }
 
+/// One cell per day. `▪` leaves a small gap around each day, like GitHub's
+/// graph; without colors the level is carried by the glyph itself.
 fn level_glyph(p: &Painter, level: u8) -> &'static str {
     if p.has_color() {
-        "■"
+        "▪"
     } else {
         ["·", "░", "▒", "▓", "█"][level.min(4) as usize]
     }
+}
+
+/// "Less ▪▪▪▪▪ More".
+fn legend(p: &Painter) -> Line {
+    let gray = Style::fg(pal::GRAY);
+    let mut l = Line::styled(p, gray, "Less ");
+    for lvl in 0..=4u8 {
+        l.push(p, Style::fg(level_color(lvl)), level_glyph(p, lvl));
+    }
+    l.push(p, gray, " More");
+    l
 }
 
 /// Current and longest streak of days with at least one contribution.
@@ -76,13 +89,20 @@ pub fn streaks(data: &ContributionData, today: NaiveDate) -> (u32, u32) {
     (current, longest)
 }
 
-/// Number of weeks that fit in `width` cells (two cells per week).
+/// Number of weeks that fit in `width` cells (one cell per week).
 pub fn weeks_that_fit(width: usize) -> usize {
-    width.saturating_sub(DAY_LABEL_W).div_ceil(2)
+    width.saturating_sub(DAY_LABEL_W)
 }
 
-/// Renders the calendar (month row, 7 day rows, legend) for the most recent
-/// weeks that fit in `width`. Returns nothing if fewer than 4 weeks fit.
+/// Width of the grid for `weeks` weeks, without the legend.
+pub fn grid_width(weeks: usize) -> usize {
+    DAY_LABEL_W + weeks
+}
+
+/// Renders the calendar (month row and 7 day rows, plus the legend) for the
+/// most recent weeks that fit in `width`. The legend sits to the right of
+/// the last row when there is room, or on its own line otherwise. Returns
+/// nothing if fewer than 4 weeks fit.
 pub fn render_grid(
     data: &ContributionData,
     p: &Painter,
@@ -114,25 +134,27 @@ pub fn render_grid(
     }
 
     let gray = Style::fg(pal::GRAY);
-    let mut lines = Vec::with_capacity(10);
+    let mut lines = Vec::with_capacity(9);
 
-    // Month labels, placed where a new month starts and never overlapping.
+    // Month labels where a month starts, never overlapping (a label needs
+    // three cells plus one of space; months are at least four weeks apart).
     let mut months = Line::new();
     months.pad(DAY_LABEL_W);
     let mut prev_month: Option<u32> = None;
-    let mut cursor = 0usize; // columns used after the day-label gutter
-    for (wi, date) in first_dates.iter().enumerate() {
+    let mut cursor = 0usize; // columns written after the day-label gutter
+    for (x, date) in first_dates.iter().enumerate() {
         let Some(date) = date else { continue };
         let month = date.month0();
-        let x = wi * 2;
         let starts = prev_month.is_some_and(|m| m != month);
         // The first column only gets a label if its month has room to show.
         let first_ok = prev_month.is_none() && date.day() <= 7;
         prev_month = Some(month);
-        if (starts || first_ok) && x >= cursor && x + 3 <= n * 2 {
+        // Keep at least one space after the previous label.
+        let free = cursor == 0 || x > cursor;
+        if (starts || first_ok) && free && x + 3 <= n {
             months.pad(x - cursor);
             months.push(p, gray, MONTHS[month as usize]);
-            cursor = x + 3 + 1;
+            cursor = x + 3;
         }
     }
     lines.push(months);
@@ -155,16 +177,8 @@ pub fn render_grid(
             while j < n && row[j] == lvl {
                 j += 1;
             }
-            let mut run = String::with_capacity((j - i) * 4);
-            for k in i..j {
-                if k > 0 {
-                    run.push(' ');
-                }
-                run.push_str(match lvl {
-                    Some(l) => level_glyph(p, l),
-                    None => " ",
-                });
-            }
+            let glyph = lvl.map_or(" ", |l| level_glyph(p, l));
+            let run = glyph.repeat(j - i);
             match lvl {
                 Some(l) => line.push(p, Style::fg(level_color(l)), &run),
                 None => line.push(p, Style::PLAIN, &run),
@@ -174,19 +188,18 @@ pub fn render_grid(
         lines.push(line);
     }
 
-    // Legend, right-aligned under the grid.
-    let mut legend = Line::new();
-    legend.push(p, gray, "Less ");
-    for l in 0..=4u8 {
-        legend.push(p, Style::fg(level_color(l)), level_glyph(p, l));
-        legend.pad(1);
+    let legend = legend(p);
+    let grid_w = grid_width(n);
+    if grid_w + 2 + legend.width <= width {
+        let last = lines.last_mut().expect("seven day rows");
+        last.pad_to(grid_w + 2);
+        last.append(&legend);
+    } else if legend.width <= grid_w {
+        let mut aligned = Line::new();
+        aligned.pad(grid_w - legend.width);
+        aligned.append(&legend);
+        lines.push(aligned);
     }
-    legend.push(p, gray, "More");
-    let grid_w = DAY_LABEL_W + n * 2 - 1;
-    let mut aligned = Line::new();
-    aligned.pad(grid_w.saturating_sub(legend.width));
-    aligned.append(&legend);
-    lines.push(aligned);
     lines
 }
 
@@ -287,11 +300,13 @@ mod tests {
         for p in [Painter::new(ColorSupport::TrueColor), Painter::plain()] {
             for width in [10, 20, 40, 60, 80, 110, 200] {
                 let lines = render_grid(&d, &p, width, 53);
-                if width < DAY_LABEL_W + 7 {
+                if weeks_that_fit(width) < 4 {
                     assert!(lines.is_empty(), "width {}", width);
                     continue;
                 }
-                assert_eq!(lines.len(), 9, "width {}", width);
+                // Month row + 7 days, plus a legend row only when the legend
+                // does not fit beside the grid.
+                assert!((8..=9).contains(&lines.len()), "width {}", width);
                 for l in &lines {
                     assert!(l.width <= width, "width {}: {}", width, l.width);
                     assert_eq!(display_width(&l.text), l.width);
@@ -308,7 +323,13 @@ mod tests {
         assert!(lines.is_empty(), "two weeks are below the minimum");
         let y = year();
         let lines = render_grid(&y, &Painter::plain(), 200, 10);
-        assert_eq!(lines[1].width, DAY_LABEL_W + 10 * 2 - 1);
+        assert_eq!(lines[1].width, grid_width(10));
+        // At full width the legend shares the last day row.
+        assert_eq!(lines.len(), 8);
+        assert!(lines[7].text.ends_with("More"));
+        // A year of weeks is half as wide as before: one cell per week.
+        let full = render_grid(&y, &Painter::new(ColorSupport::TrueColor), 200, 53);
+        assert_eq!(full[1].width, DAY_LABEL_W + 53);
     }
 
     #[test]
@@ -316,6 +337,28 @@ mod tests {
         let lines = render_grid(&year(), &Painter::plain(), 60, 53);
         assert!(lines.iter().all(|l| !l.text.contains('\x1b')));
         assert!(lines[1..8].iter().any(|l| l.text.contains('█')));
+        // Cells are adjacent: no spaces inside a row of real days.
+        // (The first week starts on a Wednesday, so skip it.)
+        let mid: String = lines[3]
+            .text
+            .chars()
+            .skip(DAY_LABEL_W + 1)
+            .take(20)
+            .collect();
+        assert!(!mid.contains(' '), "{:?}", mid);
+    }
+
+    #[test]
+    fn month_labels_do_not_overlap() {
+        let lines = render_grid(&year(), &Painter::plain(), 200, 53);
+        let months = &lines[0].text;
+        let found: Vec<&str> = MONTHS
+            .iter()
+            .copied()
+            .filter(|m| months.contains(m))
+            .collect();
+        assert!(found.len() >= 10, "{:?}", months);
+        assert!(!months.contains("JanFeb") && !months.ends_with(' '));
     }
 
     #[test]
