@@ -441,14 +441,27 @@ fn parse_tooltip_counts(html: &str) -> HashMap<&str, u32> {
     map
 }
 
+/// The total from the calendar heading: "3,052 contributions in the last
+/// year" or "300 contributions in 2024" (the first number in the heading).
 fn extract_total_from_html(html: &str) -> Option<u32> {
-    let pos = html.find("in the last year")?;
-    let before = &html[..pos];
-    // The heading reads "<number>\n contributions\n in the last year".
-    let mut words = before.split_whitespace().rev();
-    words.next()?; // "contributions" / "contribution"
-    let n = words.next()?;
-    n.replace(',', "").parse::<u32>().ok()
+    let heading = match html.find("js-contribution-activity-description") {
+        Some(pos) => {
+            let rest = &html[pos..];
+            let start = rest.find('>')? + 1;
+            let end = rest.find("</h2>")?;
+            &rest[start..end]
+        }
+        // Older markup without the id: the words before "in the last year".
+        None => {
+            let pos = html.find("in the last year")?;
+            let before = &html[..pos];
+            let start = before.rfind('>').map_or(0, |p| p + 1);
+            &before[start..]
+        }
+    };
+    heading
+        .split_whitespace()
+        .find_map(|w| w.replace(',', "").parse::<u32>().ok())
 }
 
 fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
@@ -514,6 +527,17 @@ mod tests {
         );
         assert_eq!(data.weeks[1].days[0].count, 7);
         assert_eq!(data.weeks[1].days[0].level, 2);
+    }
+
+    #[test]
+    fn html_total_for_a_calendar_year() {
+        let html = r#"<h2 tabindex="-1" id="js-contribution-activity-description" class="f4 text-normal mb-2">
+      300
+      contributions
+        in 2024
+    </h2>
+    <table><tr><td data-date="2024-01-01" id="contribution-day-component-1-0" data-level="1"></td></tr></table>"#;
+        assert_eq!(parse_contributions_html(html).unwrap().total, 300);
     }
 
     #[test]
