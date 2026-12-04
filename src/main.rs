@@ -131,6 +131,10 @@ struct Cli {
     #[arg(long)]
     init_config: bool,
 
+    /// Print the GitHub username ghfetch would use, then exit (installer)
+    #[arg(long, hide = true)]
+    print_user: bool,
+
     /// Print terminal compatibility diagnostics and exit
     #[arg(long)]
     doctor: bool,
@@ -508,6 +512,17 @@ fn main() {
         terminal::select_avatar_mode(choice, color_override(&config.display.avatar_mode), &caps);
     if cli.doctor {
         doctor::print(&caps, choice, avatar_mode, &config, startup_decision());
+        return;
+    }
+
+    if cli.print_user {
+        let user = Some(config.username.clone())
+            .filter(|u| !u.is_empty())
+            .or_else(detect_github_user);
+        match user {
+            Some(u) => println!("{}", u),
+            None => std::process::exit(1),
+        }
         return;
     }
 
