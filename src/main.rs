@@ -25,15 +25,19 @@ use terminal::{AvatarMode, ColorSupport, ProtocolChoice};
 #[command(
     name = "ghfetch",
     version,
-    about = "A Fastfetch-style dashboard for your GitHub profile and system, in Gruvbox"
+    about = "A Fastfetch-style dashboard for your GitHub profile and system, in Gruvbox",
+    after_help = "Examples:\n  ghfetch                          dashboard\n  ghfetch -u torvalds              another user\n  ghfetch contributions            contribution calendar, last 12 months\n  ghfetch contributions --year 2024"
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// GitHub username (detected from git/gh when omitted)
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     username: Option<String>,
 
     /// Path to the configuration file
-    #[arg(short = 'c', long)]
+    #[arg(short = 'c', long, global = true)]
     config: Option<String>,
 
     /// Hide the avatar
@@ -65,11 +69,11 @@ struct Cli {
     avatar_width: Option<usize>,
 
     /// Maximum weeks in the contribution calendar
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     max_weeks: Option<usize>,
 
     /// Label icons: auto (when a Nerd Font is installed), nerd or none
-    #[arg(long, value_name = "MODE", value_parser = parse_icons)]
+    #[arg(long, value_name = "MODE", value_parser = parse_icons, global = true)]
     icons: Option<String>,
 
     /// Same as --icons nerd
@@ -97,11 +101,11 @@ struct Cli {
     no_visuals: bool,
 
     /// When to use colors
-    #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
+    #[arg(long, value_enum, default_value_t = ColorWhen::Auto, global = true)]
     color: ColorWhen,
 
     /// Print how long ghfetch took (to stderr)
-    #[arg(long)]
+    #[arg(long, global = true)]
     timing: bool,
 
     /// Run as the shell startup hook: cached data only, and silently skip
@@ -145,11 +149,11 @@ struct Cli {
     doctor: bool,
 
     /// Use only cached GitHub data (no network access)
-    #[arg(long, conflicts_with = "refresh")]
+    #[arg(long, conflicts_with = "refresh", global = true)]
     offline: bool,
 
     /// Ignore cache freshness and re-download GitHub data
-    #[arg(long)]
+    #[arg(long, global = true)]
     refresh: bool,
 
     /// Delete cached GitHub data and avatars, then exit
@@ -167,6 +171,29 @@ enum ColorWhen {
     Auto,
     Always,
     Never,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Show the GitHub contribution calendar with totals and streaks
+    Contributions(ContributionsArgs),
+}
+
+#[derive(clap::Args)]
+struct ContributionsArgs {
+    /// Calendar year to show (default: the last 12 months)
+    #[arg(long, value_name = "YEAR", value_parser = parse_year)]
+    year: Option<i32>,
+}
+
+/// GitHub launched in 2008; years after the current one have no data.
+fn parse_year(s: &str) -> Result<i32, String> {
+    use chrono::Datelike;
+    let current = chrono::Local::now().year();
+    match s.trim().parse::<i32>() {
+        Ok(y) if (2008..=current).contains(&y) => Ok(y),
+        _ => Err(format!("expected a year from 2008 to {}", current)),
+    }
 }
 
 fn parse_icons(s: &str) -> Result<String, String> {
@@ -394,6 +421,107 @@ impl Drop for SignalBlock {
     }
 }
 
+fn painter_for(when: ColorWhen, caps: &terminal::Capabilities) -> theme::Painter {
+    match when {
+        ColorWhen::Never => theme::Painter::plain(),
+        ColorWhen::Always if caps.color == ColorSupport::Ascii => {
+            theme::Painter::new(ColorSupport::TrueColor)
+        }
+        ColorWhen::Always => theme::Painter::new(caps.color),
+        ColorWhen::Auto if caps.is_tty => theme::Painter::new(caps.color),
+        ColorWhen::Auto => theme::Painter::plain(),
+    }
+}
+
+/// `ghfetch contributions`: the full calendar, independent of the dashboard.
+fn contributions_command(
+    cli: &Cli,
+    args: &ContributionsArgs,
+    config: &config::Config,
+    caps: &terminal::Capabilities,
+    cache: cache::Cache,
+) -> Result<String, String> {
+    use std::io::IsTerminal;
+    let today = chrono::Local::now().date_naive();
+    let (period, label) = match args.year {
+        Some(year) => (github::Period::Year { year, today }, year.to_string()),
+        None => (github::Period::LastYear, "last 12 months".to_string()),
+    };
+    let ends_today = period.range().is_none_or(|(_, to)| to == today);
+    // A finished year never changes: keep it for a month.
+    let ttl = if ends_today {
+        config.cache.contributions_ttl_hours
+    } else {
+        24 * 30
+    };
+    let policy = if cli.offline {
+        github::FetchPolicy::CacheOnly
+    } else if cli.refresh {
+        github::FetchPolicy::Refresh
+    } else {
+        github::FetchPolicy::Normal
+    };
+    let client = github::GitHubClient::new(config.github_token.clone(), cache, policy, true);
+    let user = &config.username;
+    let loading = std::io::stderr().is_terminal() && policy != github::FetchPolicy::CacheOnly;
+    if loading {
+        eprint!("ghfetch: loading contributions for {}…", user);
+    }
+    let fetched = client.fetch_contributions(user, period, ttl);
+    if loading {
+        eprint!("\r\x1b[K");
+    }
+    let data = match (fetched.value, fetched.error) {
+        (Some(data), err) => {
+            if let Some(e) = err {
+                eprintln!("ghfetch: {} (showing cached data)", e);
+            }
+            data
+        }
+        (None, Some(e)) => return Err(format!("could not load contributions: {}", e)),
+        (None, None) => {
+            return Err(format!(
+                "no cached contributions for {}; run without --offline",
+                user
+            ))
+        }
+    };
+    let width = caps.cols.max(1).saturating_sub(2);
+    let icons = config.display.nerd_font_icons.then(|| {
+        config
+            .icons
+            .overrides
+            .get("contributions")
+            .cloned()
+            .unwrap_or_else(|| icons::glyph("contributions").to_string())
+    });
+    let opts = contributions::ViewOptions {
+        login: user,
+        period: &label,
+        ends_today,
+        today,
+        max_weeks: config.display.max_contrib_weeks,
+        icon: icons,
+    };
+    let painter = painter_for(cli.color, caps);
+    let lines = contributions::view(&data, &painter, width, &opts).ok_or_else(|| {
+        format!(
+            "the terminal is too narrow for the calendar (needs {} columns)",
+            contributions::min_view_width() + 2
+        )
+    })?;
+    let mut out = String::from("\n");
+    for l in lines {
+        if l.width > 0 {
+            out.push(' ');
+            out.push_str(&l.text);
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+    Ok(out)
+}
+
 /// FNV-1a: a cheap content hash for cache keys (not for security).
 fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325, |h, b| {
@@ -576,6 +704,22 @@ fn main() {
     }
 
     let cache = cache::Cache::new(&config.cache.cache_dir);
+    if let Some(Command::Contributions(ref args)) = cli.command {
+        match contributions_command(&cli, args, &config, &caps, cache) {
+            Ok(out) => write_out(&out, false),
+            Err(e) => {
+                eprintln!("ghfetch: {}", e);
+                std::process::exit(1);
+            }
+        }
+        if cli.timing {
+            eprintln!(
+                "ghfetch: rendered in {:.1} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        return;
+    }
     if cli.update_cache {
         update_cache(&config, cache);
         return;
@@ -612,15 +756,7 @@ fn main() {
         eprintln!("ghfetch: some cached data is missing or stale; run `ghfetch --refresh`");
     }
 
-    let painter = match cli.color {
-        ColorWhen::Never => theme::Painter::plain(),
-        ColorWhen::Always if caps.color == ColorSupport::Ascii => {
-            theme::Painter::new(ColorSupport::TrueColor)
-        }
-        ColorWhen::Always => theme::Painter::new(caps.color),
-        ColorWhen::Auto if caps.is_tty => theme::Painter::new(caps.color),
-        ColorWhen::Auto => theme::Painter::plain(),
-    };
+    let painter = painter_for(cli.color, &caps);
 
     let mut drew_image = false;
     let mut make_avatar = |cols: usize, rows: usize| -> Option<renderer::AvatarBlock> {
@@ -685,6 +821,39 @@ mod tests {
     fn fnv_hash_is_stable() {
         assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
         assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+
+    #[test]
+    fn contributions_subcommand_parses_with_global_flags() {
+        let cli = Cli::try_parse_from([
+            "ghfetch",
+            "contributions",
+            "--year",
+            "2024",
+            "-u",
+            "octocat",
+            "--offline",
+        ])
+        .unwrap();
+        let Some(Command::Contributions(args)) = cli.command else {
+            panic!("expected the contributions subcommand");
+        };
+        assert_eq!(args.year, Some(2024));
+        assert_eq!(cli.username.as_deref(), Some("octocat"));
+        assert!(cli.offline);
+        // Flags before the subcommand work too.
+        let cli = Cli::try_parse_from(["ghfetch", "-u", "x", "contributions"]).unwrap();
+        assert!(cli.command.is_some() && cli.username.as_deref() == Some("x"));
+        // Plain `ghfetch` is still the dashboard, with every old flag.
+        let cli = Cli::try_parse_from(["ghfetch", "--no-avatar", "-w", "20", "--refresh"]).unwrap();
+        assert!(cli.command.is_none() && cli.no_avatar && cli.refresh);
+        for bad in ["2007", "3000", "last", ""] {
+            assert!(
+                Cli::try_parse_from(["ghfetch", "contributions", "--year", bad]).is_err(),
+                "{}",
+                bad
+            );
+        }
     }
 
     #[test]

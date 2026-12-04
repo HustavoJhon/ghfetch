@@ -50,7 +50,11 @@ pub fn fetch_all(client: &GitHubClient, config: &Config, wanted: &Wanted) -> Rem
     };
     let contributions = || {
         if wanted.contributions {
-            let c = client.fetch_contributions(user, ttl.contributions_ttl_hours);
+            let c = client.fetch_contributions(
+                user,
+                crate::github::Period::LastYear,
+                ttl.contributions_ttl_hours,
+            );
             (c.value, c.needs_refresh)
         } else {
             (None, false)

@@ -1,4 +1,5 @@
 use crate::cache::Cache;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
@@ -68,9 +69,34 @@ pub enum FetchPolicy {
 }
 
 /// A fetched value plus whether it needs refreshing (missing or stale).
+/// Which contributions to fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    /// The last 12 months, as on the GitHub profile.
+    LastYear,
+    /// One calendar year; the current one ends at `today`.
+    Year { year: i32, today: NaiveDate },
+}
+
+impl Period {
+    /// Inclusive date range, or `None` for GitHub's default (last year).
+    pub fn range(self) -> Option<(NaiveDate, NaiveDate)> {
+        match self {
+            Period::LastYear => None,
+            Period::Year { year, today } => {
+                let from = NaiveDate::from_ymd_opt(year, 1, 1)?;
+                let end = NaiveDate::from_ymd_opt(year, 12, 31)?;
+                Some((from, end.min(today)))
+            }
+        }
+    }
+}
+
 pub struct Fetched<T> {
     pub value: Option<T>,
     pub needs_refresh: bool,
+    /// Why the network request failed, if it did.
+    pub error: Option<String>,
 }
 
 impl<T> Fetched<T> {
@@ -78,6 +104,7 @@ impl<T> Fetched<T> {
         Self {
             value: Some(value),
             needs_refresh: false,
+            error: None,
         }
     }
 }
@@ -137,6 +164,7 @@ impl GitHubClient {
             return Fetched {
                 value: stale,
                 needs_refresh: true,
+                error: None,
             };
         }
         match fetch() {
@@ -149,6 +177,7 @@ impl GitHubClient {
                 Fetched {
                     value: stale,
                     needs_refresh: true,
+                    error: Some(e),
                 }
             }
         }
@@ -191,16 +220,30 @@ impl GitHubClient {
         })
     }
 
-    pub fn fetch_contributions(&self, username: &str, ttl_hours: u64) -> Fetched<ContributionData> {
-        let key = format!("contrib_v2_{}", username);
+    /// Contribution calendar for the last 12 months, or for one calendar
+    /// year (cut at `today` for the current year).
+    pub fn fetch_contributions(
+        &self,
+        username: &str,
+        period: Period,
+        ttl_hours: u64,
+    ) -> Fetched<ContributionData> {
+        let key = match period {
+            Period::LastYear => format!("contrib_v2_{}", username),
+            Period::Year { year, .. } => format!("contrib_v2_{}_{}", username, year),
+        };
+        let range = period.range();
         self.cached(&key, ttl_hours, || {
             if let Some(ref token) = self.token {
-                match self.fetch_contributions_graphql(username, token) {
+                match self.fetch_contributions_graphql(username, token, range) {
                     Ok(data) => return Ok(data),
                     Err(e) => self.warn(format_args!("{} (falling back to HTML)", e)),
                 }
             }
-            let url = format!("https://github.com/users/{}/contributions", username);
+            let mut url = format!("https://github.com/users/{}/contributions", username);
+            if let Some((from, to)) = range {
+                url.push_str(&format!("?from={}&to={}", from, to));
+            }
             let html = self
                 .agent
                 .get(&url)
@@ -217,12 +260,18 @@ impl GitHubClient {
         &self,
         username: &str,
         token: &str,
+        range: Option<(NaiveDate, NaiveDate)>,
     ) -> Result<ContributionData, String> {
         // Variables are passed separately so the login is never spliced into
-        // the query text.
+        // the query text. Null bounds mean "the last year".
+        let bound = |d: Option<String>| d.map_or(serde_json::Value::Null, serde_json::Value::from);
         let body = serde_json::json!({
-            "query": "query($login: String!) { user(login: $login) { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { contributionCount contributionLevel date } } } } } }",
-            "variables": { "login": username },
+            "query": "query($login: String!, $from: DateTime, $to: DateTime) { user(login: $login) { contributionsCollection(from: $from, to: $to) { contributionCalendar { totalContributions weeks { contributionDays { contributionCount contributionLevel date } } } } } }",
+            "variables": {
+                "login": username,
+                "from": bound(range.map(|(f, _)| format!("{}T00:00:00Z", f))),
+                "to": bound(range.map(|(_, t)| format!("{}T23:59:59Z", t))),
+            },
         });
         let json: serde_json::Value = self
             .agent
@@ -250,6 +299,7 @@ impl GitHubClient {
             return Fetched {
                 value: stale,
                 needs_refresh: true,
+                error: None,
             };
         }
         let sep = if avatar_url.contains('?') { '&' } else { '?' };
@@ -278,6 +328,7 @@ impl GitHubClient {
                 Fetched {
                     value: stale,
                     needs_refresh: true,
+                    error: Some(e),
                 }
             }
         }
@@ -538,6 +589,21 @@ mod tests {
     </h2>
     <table><tr><td data-date="2024-01-01" id="contribution-day-component-1-0" data-level="1"></td></tr></table>"#;
         assert_eq!(parse_contributions_html(html).unwrap().total, 300);
+    }
+
+    #[test]
+    fn year_period_is_clamped_to_today() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(Period::LastYear.range(), None);
+        assert_eq!(
+            Period::Year { year: 2024, today }.range(),
+            Some((d(2024, 1, 1), d(2024, 12, 31)))
+        );
+        assert_eq!(
+            Period::Year { year: 2026, today }.range(),
+            Some((d(2026, 1, 1), today))
+        );
     }
 
     #[test]
