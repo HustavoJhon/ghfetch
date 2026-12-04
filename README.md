@@ -10,8 +10,9 @@ A fast, Fastfetch-style summary of your GitHub profile and your system, in a Gru
 
 - Avatar as a real inline image (kitty, sixel, iTerm2), with a colored text fallback.
 - System info: OS, kernel, uptime, packages, shell, terminal, WM, CPU, GPU, memory and disk.
-- GitHub stats, top repositories, and a compact contribution heatmap with streaks.
-- Layout that adapts to the terminal width, from 3 columns down to a single one. Columns keep their natural width, and long values wrap instead of being cut.
+- GitHub stats (followers, repos, stars, languages, join date) and your top repositories.
+- A separate `ghfetch contributions` command with the full contribution calendar, totals and streaks.
+- Layout that adapts to the terminal width, from two columns beside the avatar down to a single column. Columns keep their natural width, and long values wrap instead of being cut.
 - Nerd Font icons when a Nerd Font is installed; plain labels otherwise.
 - Optional run in every new interactive terminal (zsh, bash, fish).
 - Reads system info from `/proc` and `/sys` without spawning processes. GitHub data is cached, and the cache is used when offline.
@@ -47,7 +48,19 @@ ghfetch --refresh               # ignore the cache
 ghfetch --doctor                # what was detected, and why
 ```
 
-Other options: `--no-avatar`, `--no-system`, `--no-header`, `--no-profile`, `--no-repos`, `--no-contributions`, `-w/--avatar-width`, `-m/--max-weeks`, `--no-visuals`, `--color auto|always|never`, `--clear-cache`. See `ghfetch --help` for the full list.
+Other options: `--no-avatar`, `--no-system`, `--no-header`, `--no-profile`, `--no-repos`, `-w/--avatar-width`, `--no-visuals`, `--color auto|always|never`, `--clear-cache`. See `ghfetch --help` for the full list.
+
+### Contribution calendar
+
+```bash
+ghfetch contributions              # last 12 months
+ghfetch contributions --year 2024  # one calendar year
+ghfetch contributions -u torvalds  # another user
+```
+
+![ghfetch contributions](docs/assets/contributions.png)
+
+It shows month and weekday labels, five intensity levels, the total, and the current and longest streaks. On narrow terminals the year is split into stacked bands; below 26 columns it reports the minimum width. It uses the same cache as the dashboard and accepts `--offline`, `--refresh`, `--color` and `-m/--max-weeks`. `--no-contributions` is still accepted for old scripts and has no effect.
 
 ### Run on terminal startup
 
@@ -70,7 +83,7 @@ username = "octocat"
 image_protocol = "auto"   # auto, kitty, sixel, iterm2, blocks, ascii
 icons = "auto"            # auto, nerd, none
 max_repos = 5
-max_contrib_weeks = 53
+max_contrib_weeks = 53     # weeks in `ghfetch contributions`
 
 [startup]
 enabled = true

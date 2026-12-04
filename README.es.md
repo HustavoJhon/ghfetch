@@ -10,8 +10,9 @@ Un resumen rápido, al estilo Fastfetch, de tu perfil de GitHub y tu sistema, co
 
 - Avatar como imagen real en el terminal (kitty, sixel, iTerm2), con alternativa en texto a color.
 - Información del sistema: SO, kernel, uptime, paquetes, shell, terminal, WM, CPU, GPU, memoria y disco.
-- Estadísticas de GitHub, repositorios destacados y un mapa de contribuciones compacto con rachas.
-- Layout que se adapta al ancho del terminal, de 3 columnas a una sola. Cada columna mantiene su ancho natural, y los valores largos pasan a la línea siguiente en vez de cortarse.
+- Estadísticas de GitHub (seguidores, repositorios, estrellas, lenguajes, fecha de alta) y tus repositorios destacados.
+- Un comando aparte, `ghfetch contributions`, con el calendario de contribuciones completo, totales y rachas.
+- Layout que se adapta al ancho del terminal, desde dos columnas junto al avatar hasta una sola columna. Cada columna mantiene su ancho natural, y los valores largos pasan a la línea siguiente en vez de cortarse.
 - Iconos Nerd Font si hay una Nerd Font instalada; si no, solo etiquetas.
 - Ejecución opcional en cada terminal interactivo nuevo (zsh, bash, fish).
 - Lee la información del sistema de `/proc` y `/sys` sin lanzar procesos. Los datos de GitHub se guardan en caché, y la caché se usa sin conexión.
@@ -47,7 +48,19 @@ ghfetch --refresh               # ignora la caché
 ghfetch --doctor                # qué se detectó y por qué
 ```
 
-Otras opciones: `--no-avatar`, `--no-system`, `--no-header`, `--no-profile`, `--no-repos`, `--no-contributions`, `-w/--avatar-width`, `-m/--max-weeks`, `--no-visuals`, `--color auto|always|never`, `--clear-cache`. La lista completa está en `ghfetch --help`.
+Otras opciones: `--no-avatar`, `--no-system`, `--no-header`, `--no-profile`, `--no-repos`, `-w/--avatar-width`, `--no-visuals`, `--color auto|always|never`, `--clear-cache`. La lista completa está en `ghfetch --help`.
+
+### Calendario de contribuciones
+
+```bash
+ghfetch contributions              # últimos 12 meses
+ghfetch contributions --year 2024  # un año natural
+ghfetch contributions -u torvalds  # otro usuario
+```
+
+![ghfetch contributions](docs/assets/contributions.png)
+
+Muestra los meses y los días de la semana, cinco niveles de intensidad, el total, y la racha actual y la más larga. En terminales estrechos el año se divide en bloques apilados; por debajo de 26 columnas indica el ancho mínimo. Usa la misma caché que el dashboard y acepta `--offline`, `--refresh`, `--color` y `-m/--max-weeks`. `--no-contributions` se sigue aceptando por compatibilidad con scripts antiguos, pero no tiene efecto.
 
 ### Ejecutar al abrir un terminal
 
@@ -70,7 +83,7 @@ username = "octocat"
 image_protocol = "auto"   # auto, kitty, sixel, iterm2, blocks, ascii
 icons = "auto"            # auto, nerd, none
 max_repos = 5
-max_contrib_weeks = 53
+max_contrib_weeks = 53     # semanas en `ghfetch contributions`
 
 [startup]
 enabled = true
