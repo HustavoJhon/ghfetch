@@ -4,11 +4,11 @@
 //!
 //! ```text
 //! wide      [avatar]  identity
-//!                     System ──   GitHub ──
-//!                     ...         Repositories ──
+//!                     SYSTEM ──   GITHUB ──
+//!                     ...         REPOSITORIES ──
 //!
 //! medium    [avatar]  identity          (small avatar)
-//!           System ──   GitHub ── / REPOSITORIES ── (full width)
+//!           SYSTEM ──   GITHUB ── / REPOSITORIES ── (full width)
 //!
 //! narrow    identity, then one stacked column (no avatar)
 //! ```
@@ -35,8 +35,9 @@ const MIN_AVATAR_ROWS: usize = 6;
 const MAX_AVATAR_ROWS: usize = 12;
 /// Smallest avatar worth shrinking to in order to get two info columns.
 const MIN_TWO_COL_AVATAR_ROWS: usize = 8;
-/// Cells after an icon.
-const ICON_GAP: usize = 1;
+/// Cells after an icon: Nerd Font glyphs are often drawn wider than one
+/// cell, so a single space can leave them touching the label.
+const ICON_GAP: usize = 2;
 /// Usage bar length, in cells.
 const BAR: usize = 8;
 
@@ -312,7 +313,7 @@ fn build_sections(input: &Input, repos: bool) -> Sections {
             right.push(github_section(profile, input));
         } else if let Some(note) = input.remote_note {
             right.push(Section {
-                title: "GitHub",
+                title: "GITHUB",
                 icon: "github",
                 accent: pal::ORANGE,
                 rows: vec![Row::text(note, Style::fg(pal::GRAY))],
@@ -828,7 +829,7 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
         return Vec::new();
     }
     vec![Section {
-        title: "System",
+        title: "SYSTEM",
         icon: "system",
         accent: pal::BLUE,
         rows,
@@ -906,7 +907,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
         }
     }
     Section {
-        title: "GitHub",
+        title: "GITHUB",
         icon: "github",
         accent: pal::ORANGE,
         rows,
@@ -928,7 +929,7 @@ fn repos_section(repos: &[RepoInfo], config: &Config) -> Section {
         })
         .collect();
     Section {
-        title: "Repositories",
+        title: "REPOSITORIES",
         icon: "repositories",
         accent: pal::PURPLE,
         rows,
@@ -1156,26 +1157,26 @@ mod tests {
 
     #[test]
     fn layout_adapts_to_width() {
-        // Wide and large: avatar beside the System and GitHub columns.
+        // Wide and large: avatar beside the SYSTEM and GITHUB columns.
         for cols in [220, 120] {
             let out = render_typical(cols, 50);
-            let sys_line = out.lines().find(|l| l.contains("System")).unwrap();
+            let sys_line = out.lines().find(|l| l.contains("SYSTEM")).unwrap();
             assert!(sys_line.starts_with(" #"), "{}: {}", cols, sys_line);
-            assert!(sys_line.contains("GitHub"));
-            assert!(out.contains("Repositories"));
+            assert!(sys_line.contains("GITHUB"));
+            assert!(out.contains("REPOSITORIES"));
         }
         // Medium: small avatar beside the identity, columns below it.
         let mid = render_typical(80, 50);
         let avatar_rows = mid.lines().filter(|l| l.starts_with(" #")).count();
         assert!((MIN_AVATAR_ROWS..=MIN_TWO_COL_AVATAR_ROWS).contains(&avatar_rows));
-        let sys_line = mid.lines().find(|l| l.contains("System")).unwrap();
-        assert!(!sys_line.starts_with(" #") && sys_line.contains("GitHub"));
+        let sys_line = mid.lines().find(|l| l.contains("SYSTEM")).unwrap();
+        assert!(!sys_line.starts_with(" #") && sys_line.contains("GITHUB"));
         // Narrow: no avatar, one stacked column.
         let narrow = render_typical(50, 50);
         assert!(!narrow.contains('#'));
         assert!(!narrow
             .lines()
-            .any(|l| l.contains("System") && l.contains("GitHub")));
+            .any(|l| l.contains("SYSTEM") && l.contains("GITHUB")));
     }
 
     #[test]
@@ -1200,8 +1201,8 @@ mod tests {
     #[test]
     fn prefers_two_columns_over_a_wider_avatar() {
         let out = render_typical(110, 50);
-        let sys_line = out.lines().find(|l| l.contains("System")).unwrap();
-        assert!(sys_line.contains("GitHub"), "{}", sys_line);
+        let sys_line = out.lines().find(|l| l.contains("SYSTEM")).unwrap();
+        assert!(sys_line.contains("GITHUB"), "{}", sys_line);
         assert!(sys_line.starts_with(" #"));
     }
 
@@ -1216,7 +1217,7 @@ mod tests {
     fn plain_painter_emits_no_escapes() {
         let out = render_at(120, 50, Painter::plain(), true);
         assert!(!out.contains('\x1b'));
-        assert!(out.contains("System") && out.contains("Repositories"));
+        assert!(out.contains("SYSTEM") && out.contains("REPOSITORIES"));
     }
 
     #[test]
@@ -1236,10 +1237,10 @@ mod tests {
             remote_note: None,
         };
         let out = render(&input, &f, &mut |_, _| None);
-        assert!(!out.contains("Repositories") && out.contains("GitHub"));
+        assert!(!out.contains("REPOSITORIES") && out.contains("GITHUB"));
         f.rows = 60;
         let out = render(&input, &f, &mut |_, _| None);
-        assert!(out.contains("Repositories"));
+        assert!(out.contains("REPOSITORIES"));
     }
 
     #[test]
