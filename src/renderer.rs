@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::contributions;
 use crate::github::{ContributionData, GitHubProfile, RepoInfo};
 use crate::system::SystemInfo;
-use crate::theme::{Ansi, Gruvbox, Icons};
+use crate::theme::{display_width, Ansi, Gruvbox, Icons};
 
 pub fn right_panel_height(
     system: &SystemInfo,
@@ -99,10 +99,7 @@ pub fn render(
 
     let av_lines = avatar.map(|a| a.lines.clone()).unwrap_or_default();
 
-    let avatar_width = av_lines
-        .first()
-        .map(|l| strip_ansi(l).chars().count())
-        .unwrap_or(0);
+    let avatar_width = avatar.map(|a| a.width).unwrap_or(0);
     let padding = if avatar_width > 0 { 4usize } else { 0 };
     let right_width = term_width.saturating_sub(avatar_width + padding);
 
@@ -118,7 +115,7 @@ pub fn render(
 
         if let Some(a) = av {
             line.push_str(a);
-            let clean = strip_ansi(a).chars().count();
+            let clean = display_width(a);
             let fill = avatar_width.saturating_sub(clean) + padding;
             line.push_str(&" ".repeat(fill));
         } else if avatar_width > 0 {
@@ -138,7 +135,7 @@ pub fn render(
 }
 
 fn truncate_to_width(s: &str, max_width: usize) -> String {
-    if strip_ansi(s).chars().count() <= max_width {
+    if display_width(s) <= max_width {
         return s.to_string();
     }
     let mut result = String::new();
@@ -154,31 +151,15 @@ fn truncate_to_width(s: &str, max_width: usize) -> String {
                 }
             }
         } else {
-            if visible >= max_width {
+            let w = crate::theme::char_width(c);
+            if visible + w > max_width {
                 break;
             }
-            visible += 1;
+            visible += w;
             result.push(c);
         }
     }
     result.push_str("\x1b[0m");
-    result
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for n in chars.by_ref() {
-                if n == 'm' {
-                    break;
-                }
-            }
-        } else {
-            result.push(c);
-        }
-    }
     result
 }
 

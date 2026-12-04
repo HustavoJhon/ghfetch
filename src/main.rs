@@ -311,7 +311,7 @@ fn main() {
         profile.as_ref(),
         repos.as_ref(),
     );
-    let desired_width = (right_height as f64 * caps.cell_aspect()) as usize;
+    let desired_width = avatar::cols_for_rows(right_height, caps.cell_aspect());
     let max_avatar_width = term_width.saturating_sub(45);
     let avatar_width = config
         .display
@@ -327,7 +327,11 @@ fn main() {
     let avatar = remote
         .avatar
         .as_deref()
-        .and_then(|bytes| avatar::render_avatar(bytes, avatar_width, color_support));
+        .and_then(avatar::decode)
+        .map(|img| {
+            let rows = avatar::rows_for_cols(avatar_width, caps.cell_aspect());
+            avatar::render_text(&img, avatar_width, rows, color_support)
+        });
 
     let output = renderer::render(
         avatar.as_ref(),
