@@ -2,6 +2,7 @@ mod avatar;
 mod cache;
 mod config;
 mod contributions;
+mod fetch;
 mod github;
 mod greeting;
 mod process;
@@ -61,8 +62,49 @@ struct Cli {
 
     #[arg(long)]
     truecolor: bool,
+
+    /// Use only cached GitHub data (no network access)
+    #[arg(long, conflicts_with = "refresh")]
+    offline: bool,
+
+    /// Ignore cache freshness and re-download GitHub data
+    #[arg(long)]
+    refresh: bool,
+
+    /// Delete cached GitHub data and avatars, then exit
+    #[arg(long)]
+    clear_cache: bool,
+
+    /// Refresh the cache silently without printing anything (used for
+    /// background updates)
+    #[arg(long, hide = true)]
+    update_cache: bool,
 }
 
+/// Re-downloads every GitHub resource quietly. A lock file keeps several
+/// terminals from refreshing at the same time.
+fn update_cache(config: &config::Config, cache: cache::Cache) {
+    const LOCK: &str = "refresh";
+    if !cache.try_lock(LOCK, std::time::Duration::from_secs(120)) {
+        return;
+    }
+    let client = github::GitHubClient::new(
+        config.github_token.clone(),
+        cache.clone(),
+        github::FetchPolicy::Refresh,
+        true,
+    );
+    let wanted = fetch::Wanted {
+        avatar: config.display.show_avatar,
+        repos: config.display.show_top_repos,
+        contributions: config.display.show_contributions,
+    };
+    fetch::fetch_all(&client, config, &wanted);
+    cache.unlock(LOCK);
+}
+
+/// Finds the GitHub login without network access: `git config github.user`
+/// first, then the GitHub CLI's own hosts file.
 fn detect_github_user() -> Option<String> {
     if let Ok(out) = std::process::Command::new("git")
         .args(["config", "--global", "github.user"])
@@ -73,20 +115,31 @@ fn detect_github_user() -> Option<String> {
             return Some(s);
         }
     }
+    let hosts = std::env::var_os("GH_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::config_dir().map(|d| d.join("gh")))?
+        .join("hosts.yml");
+    parse_gh_hosts_user(&std::fs::read_to_string(hosts).ok()?)
+}
 
-    if let Ok(out) = std::process::Command::new("gh")
-        .args(["auth", "status"])
-        .output()
-    {
-        let s = String::from_utf8_lossy(&out.stdout);
-        for line in s.lines() {
-            if let Some(idx) = line.find("Logged in to github.com as ") {
-                let rest = &line[idx + "Logged in to github.com as ".len()..];
-                return Some(rest.trim().to_string());
+/// Extracts `github.com: user: NAME` from gh's hosts.yml without a YAML parser.
+fn parse_gh_hosts_user(yaml: &str) -> Option<String> {
+    let mut in_github = false;
+    for line in yaml.lines() {
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            in_github = line.trim_end() == "github.com:";
+            continue;
+        }
+        if in_github {
+            let t = line.trim();
+            if let Some(user) = t.strip_prefix("user:") {
+                let user = user.trim().trim_matches('"');
+                if !user.is_empty() {
+                    return Some(user.to_string());
+                }
             }
         }
     }
-
     None
 }
 
@@ -99,6 +152,22 @@ fn main() {
     }
 
     let mut config = config::load();
+
+    if cli.clear_cache {
+        let cache = cache::Cache::new(&config.cache.cache_dir);
+        match cache.clear() {
+            Ok(n) => println!(
+                "ghfetch: removed {} cache file(s) from {}",
+                n,
+                cache.dir().display()
+            ),
+            Err(e) => {
+                eprintln!("ghfetch: could not clear {}: {}", cache.dir().display(), e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if let Some(ref u) = cli.username {
         config.username = u.clone();
@@ -159,23 +228,36 @@ fn main() {
         .map(|(w, _)| w.0 as usize)
         .unwrap_or(80);
 
-    let github_client = github::GitHubClient::new(config.github_token.clone(), cache.clone());
+    if cli.update_cache {
+        update_cache(&config, cache);
+        return;
+    }
 
-    let profile = github_client.fetch_profile(&config.username, config.cache.profile_ttl_hours);
-
-    let repos = if config.display.show_top_repos {
-        github_client.fetch_repos(&config.username, config.cache.profile_ttl_hours)
+    let policy = if cli.offline {
+        github::FetchPolicy::CacheOnly
+    } else if cli.refresh {
+        github::FetchPolicy::Refresh
     } else {
-        None
+        github::FetchPolicy::Normal
     };
-
-    let system = system::gather();
-
-    let contributions = if config.display.show_contributions {
-        github_client.fetch_contributions(&config.username, config.cache.contributions_ttl_hours)
-    } else {
-        None
+    let github_client =
+        github::GitHubClient::new(config.github_token.clone(), cache.clone(), policy, false);
+    let wanted = fetch::Wanted {
+        avatar: config.display.show_avatar,
+        repos: config.display.show_top_repos,
+        contributions: config.display.show_contributions,
     };
+    let (remote, system) = std::thread::scope(|s| {
+        let sys = s.spawn(system::gather);
+        let remote = fetch::fetch_all(&github_client, &config, &wanted);
+        (remote, sys.join().unwrap_or_default())
+    });
+    if cli.offline && remote.needs_refresh {
+        eprintln!("ghfetch: some cached data is missing or stale; run `ghfetch --refresh`");
+    }
+    let profile = remote.profile;
+    let repos = remote.repos;
+    let contributions = remote.contributions;
 
     let right_height = renderer::right_panel_height(
         &system,
@@ -199,22 +281,10 @@ fn main() {
         _ => terminal::detect_color_support(),
     };
 
-    let avatar = if config.display.show_avatar {
-        if let Some(ref p) = profile {
-            avatar::download_avatar(&p.avatar_url, &cache, config.cache.avatar_ttl_hours);
-            avatar::fetch_ascii_avatar_with_mode(
-                &p.avatar_url,
-                avatar_width,
-                &cache,
-                config.cache.avatar_ttl_hours,
-                color_support,
-            )
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let avatar = remote
+        .avatar
+        .as_deref()
+        .and_then(|bytes| avatar::render_avatar(bytes, avatar_width, color_support));
 
     let output = renderer::render(
         avatar.as_ref(),
@@ -236,4 +306,16 @@ fn main() {
         elapsed.as_secs_f64() * 1000.0,
         theme::Ansi::reset(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_user_from_gh_hosts() {
+        let yaml = "github.com:\n    git_protocol: ssh\n    users:\n        Someone:\n    user: Someone\nghe.corp:\n    user: other\n";
+        assert_eq!(parse_gh_hosts_user(yaml).as_deref(), Some("Someone"));
+        assert_eq!(parse_gh_hosts_user("ghe.corp:\n    user: x\n"), None);
+    }
 }

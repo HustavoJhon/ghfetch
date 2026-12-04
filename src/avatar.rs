@@ -1,16 +1,7 @@
-use crate::cache::Cache;
 use crate::terminal::{self, ColorSupport};
 use crate::theme::{Ansi, Gruvbox};
 use image::GenericImageView;
-use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Read};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedAvatar {
-    pixels: Vec<Vec<[u8; 3]>>,
-    width: usize,
-    height: usize,
-}
+use std::io::Cursor;
 
 pub struct AvatarArt {
     pub lines: Vec<String>,
@@ -18,43 +9,12 @@ pub struct AvatarArt {
     pub width: usize,
 }
 
-#[allow(dead_code)]
-pub fn fetch_ascii_avatar(
-    avatar_url: &str,
+pub fn render_avatar(
+    bytes: &[u8],
     target_width: usize,
-    cache: &Cache,
-    ttl_hours: u64,
-) -> Option<AvatarArt> {
-    let color_support = terminal::detect_color_support();
-    fetch_ascii_avatar_with_mode(avatar_url, target_width, cache, ttl_hours, color_support)
-}
-
-pub fn fetch_ascii_avatar_with_mode(
-    avatar_url: &str,
-    target_width: usize,
-    cache: &Cache,
-    ttl_hours: u64,
     color_support: ColorSupport,
 ) -> Option<AvatarArt> {
-    let cache_key = format!(
-        "avatar_v4_{}_{}_{}",
-        avatar_url.split('/').next_back().unwrap_or("avatar"),
-        target_width,
-        match color_support {
-            ColorSupport::TrueColor => "tc",
-            ColorSupport::Color256 => "256",
-            ColorSupport::Color16 => "16",
-            ColorSupport::Ascii => "ascii",
-        }
-    );
-
-    if let Some(cached) = cache.get::<CachedAvatar>(&cache_key, ttl_hours) {
-        return Some(render_pixels(&cached.pixels, cached.width, color_support));
-    }
-
-    let raw_key = format!("avatar_raw_{}", avatar_url);
-    let raw_img = cache.get_raw(&raw_key, ttl_hours)?;
-    let img = image::ImageReader::new(Cursor::new(raw_img))
+    let img = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
         .decode()
@@ -100,13 +60,6 @@ pub fn fetch_ascii_avatar_with_mode(
         }
         pixels.push(row);
     }
-
-    let cached = CachedAvatar {
-        pixels: pixels.clone(),
-        width: target_width,
-        height: target_height,
-    };
-    cache.set(&cache_key, &cached);
 
     Some(render_pixels(&pixels, target_width, color_support))
 }
@@ -188,33 +141,4 @@ fn render_ascii(pixels: &[Vec<[u8; 3]>]) -> Vec<String> {
                 .collect::<String>()
         })
         .collect()
-}
-
-pub fn download_avatar(avatar_url: &str, cache: &Cache, ttl_hours: u64) -> Option<Vec<u8>> {
-    let cache_key = format!("avatar_raw_{}", avatar_url);
-
-    if let Some(cached) = cache.get_raw(&cache_key, ttl_hours) {
-        return Some(cached);
-    }
-
-    let agent = ureq::AgentBuilder::new()
-        .timeout_read(std::time::Duration::from_secs(10))
-        .build();
-
-    match agent
-        .get(avatar_url)
-        .set("User-Agent", "ghfetch/0.1.0")
-        .call()
-    {
-        Ok(resp) => {
-            let mut data = Vec::new();
-            resp.into_reader().read_to_end(&mut data).ok()?;
-            cache.set_raw(&cache_key, &data);
-            Some(data)
-        }
-        Err(e) => {
-            eprintln!("Warning: failed to download avatar: {}", e);
-            None
-        }
-    }
 }

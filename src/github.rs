@@ -1,6 +1,7 @@
 use crate::cache::Cache;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Read;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubProfile {
@@ -55,155 +56,252 @@ pub struct RepoInfo {
     pub archived: bool,
 }
 
+/// How network access is allowed for a fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchPolicy {
+    /// Use fresh cache; otherwise fetch, falling back to stale cache on error.
+    Normal,
+    /// Never touch the network; stale cache is acceptable.
+    CacheOnly,
+    /// Always fetch; fall back to stale cache on error.
+    Refresh,
+}
+
+/// A fetched value plus whether it needs refreshing (missing or stale).
+pub struct Fetched<T> {
+    pub value: Option<T>,
+    pub needs_refresh: bool,
+}
+
+impl<T> Fetched<T> {
+    fn fresh(value: T) -> Self {
+        Self {
+            value: Some(value),
+            needs_refresh: false,
+        }
+    }
+}
+
 pub struct GitHubClient {
     token: Option<String>,
     cache: Cache,
     agent: ureq::Agent,
+    policy: FetchPolicy,
+    quiet: bool,
 }
 
 const USER_AGENT: &str = concat!("ghfetch/", env!("CARGO_PKG_VERSION"));
 
+pub fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+}
+
 impl GitHubClient {
-    pub fn new(token: Option<String>, cache: Cache) -> Self {
+    pub fn new(token: Option<String>, cache: Cache, policy: FetchPolicy, quiet: bool) -> Self {
         Self {
             token,
             cache,
-            agent: ureq::AgentBuilder::new()
-                .timeout_read(std::time::Duration::from_secs(10))
-                .timeout_write(std::time::Duration::from_secs(10))
-                .build(),
+            agent: http_agent(),
+            policy,
+            quiet,
         }
     }
 
-    fn auth_header(&self) -> Option<String> {
-        self.token.as_ref().map(|t| format!("Bearer {}", t))
+    pub fn policy(&self) -> FetchPolicy {
+        self.policy
     }
 
-    fn get_json<T: serde::de::DeserializeOwned + serde::Serialize>(
-        &self,
-        url: &str,
-        cache_key: &str,
-        ttl_hours: u64,
-    ) -> Option<T> {
-        if let Some(cached) = self.cache.get::<T>(cache_key, ttl_hours) {
-            return Some(cached);
+    fn warn(&self, msg: std::fmt::Arguments) {
+        if !self.quiet {
+            eprintln!("ghfetch: {}", msg);
         }
+    }
 
-        let mut req = self.agent.get(url).set("User-Agent", USER_AGENT);
-        if let Some(ref auth) = self.auth_header() {
-            req = req.set("Authorization", auth);
+    /// Shared cache/network/stale-fallback logic for every resource.
+    fn cached<T, F>(&self, key: &str, ttl_hours: u64, fetch: F) -> Fetched<T>
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize,
+        F: FnOnce() -> Result<T, String>,
+    {
+        let stale = match self.cache.read::<T>(key, ttl_hours) {
+            Some(e) if e.fresh && self.policy != FetchPolicy::Refresh => {
+                return Fetched::fresh(e.value)
+            }
+            Some(e) => Some(e.value),
+            None => None,
+        };
+        if self.policy == FetchPolicy::CacheOnly {
+            return Fetched {
+                value: stale,
+                needs_refresh: true,
+            };
         }
-
-        match req.call() {
-            Ok(resp) => {
-                let body: T = resp.into_json().ok()?;
-                self.cache.set(cache_key, &body);
-                Some(body)
+        match fetch() {
+            Ok(value) => {
+                self.cache.set(key, &value);
+                Fetched::fresh(value)
             }
             Err(e) => {
-                eprintln!("Warning: GitHub API error ({}): {}", url, e);
-                None
+                self.warn(format_args!("{}", e));
+                Fetched {
+                    value: stale,
+                    needs_refresh: true,
+                }
             }
         }
     }
 
-    pub fn fetch_profile(&self, username: &str, ttl_hours: u64) -> Option<GitHubProfile> {
-        let url = format!("https://api.github.com/users/{}", username);
+    fn get(&self, url: &str) -> Result<ureq::Response, String> {
+        let mut req = self.agent.get(url).set("User-Agent", USER_AGENT);
+        if let Some(ref t) = self.token {
+            req = req.set("Authorization", &format!("Bearer {}", t));
+        }
+        req.call().map_err(|e| describe_error(url, e))
+    }
+
+    pub fn fetch_profile(&self, username: &str, ttl_hours: u64) -> Fetched<GitHubProfile> {
         let key = format!("profile_{}", username);
-        self.get_json(&url, &key, ttl_hours)
+        self.cached(&key, ttl_hours, || {
+            let url = format!("https://api.github.com/users/{}", username);
+            self.get(&url)?
+                .into_json()
+                .map_err(|e| format!("invalid profile response: {}", e))
+        })
     }
 
     /// Owned, non-fork repositories sorted by stars (descending).
     ///
     /// The `/users/:user/repos` endpoint does not accept `sort=stars`, so the
     /// list is fetched once (up to 100 repos) and ranked locally.
-    pub fn fetch_repos(&self, username: &str, ttl_hours: u64) -> Option<Vec<RepoInfo>> {
+    pub fn fetch_repos(&self, username: &str, ttl_hours: u64) -> Fetched<Vec<RepoInfo>> {
         let key = format!("repos_v2_{}", username);
-        if let Some(cached) = self.cache.get::<Vec<RepoInfo>>(&key, ttl_hours) {
-            return Some(cached);
-        }
-        let url = format!(
-            "https://api.github.com/users/{}/repos?type=owner&per_page=100&sort=pushed",
-            username
-        );
-        let mut req = self.agent.get(&url).set("User-Agent", USER_AGENT);
-        if let Some(ref auth) = self.auth_header() {
-            req = req.set("Authorization", auth);
-        }
-        match req.call() {
-            Ok(resp) => {
-                let repos: Vec<RepoInfo> = resp.into_json().ok()?;
-                let ranked = rank_repos(repos);
-                self.cache.set(&key, &ranked);
-                Some(ranked)
-            }
-            Err(e) => {
-                eprintln!("Warning: GitHub API error ({}): {}", url, e);
-                None
-            }
-        }
+        self.cached(&key, ttl_hours, || {
+            let url = format!(
+                "https://api.github.com/users/{}/repos?type=owner&per_page=100&sort=pushed",
+                username
+            );
+            let repos: Vec<RepoInfo> = self
+                .get(&url)?
+                .into_json()
+                .map_err(|e| format!("invalid repos response: {}", e))?;
+            Ok(rank_repos(repos))
+        })
     }
 
-    pub fn fetch_contributions(&self, username: &str, ttl_hours: u64) -> Option<ContributionData> {
-        let cache_key = format!("contrib_v2_{}", username);
-
-        if let Some(cached) = self.cache.get::<ContributionData>(&cache_key, ttl_hours) {
-            return Some(cached);
-        }
-
-        if let Some(ref token) = self.token {
-            if let Some(data) = self.fetch_contributions_graphql(username, token) {
-                self.cache.set(&cache_key, &data);
-                return Some(data);
+    pub fn fetch_contributions(&self, username: &str, ttl_hours: u64) -> Fetched<ContributionData> {
+        let key = format!("contrib_v2_{}", username);
+        self.cached(&key, ttl_hours, || {
+            if let Some(ref token) = self.token {
+                match self.fetch_contributions_graphql(username, token) {
+                    Ok(data) => return Ok(data),
+                    Err(e) => self.warn(format_args!("{} (falling back to HTML)", e)),
+                }
             }
-        }
-
-        if let Some(data) = self.fetch_contributions_html(username) {
-            self.cache.set(&cache_key, &data);
-            return Some(data);
-        }
-
-        None
+            let url = format!("https://github.com/users/{}/contributions", username);
+            let html = self
+                .agent
+                .get(&url)
+                .set("User-Agent", USER_AGENT)
+                .call()
+                .map_err(|e| describe_error(&url, e))?
+                .into_string()
+                .map_err(|e| e.to_string())?;
+            parse_contributions_html(&html).ok_or_else(|| "could not parse contributions".into())
+        })
     }
 
-    fn fetch_contributions_graphql(&self, username: &str, token: &str) -> Option<ContributionData> {
+    fn fetch_contributions_graphql(
+        &self,
+        username: &str,
+        token: &str,
+    ) -> Result<ContributionData, String> {
         // Variables are passed separately so the login is never spliced into
         // the query text.
         let body = serde_json::json!({
             "query": "query($login: String!) { user(login: $login) { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { contributionCount contributionLevel date } } } } } }",
             "variables": { "login": username },
         });
-
-        match self
+        let json: serde_json::Value = self
             .agent
             .post("https://api.github.com/graphql")
             .set("Authorization", &format!("Bearer {}", token))
             .set("User-Agent", USER_AGENT)
             .send_json(body)
-        {
-            Ok(resp) => {
-                let json: serde_json::Value = resp.into_json().ok()?;
-                parse_graphql_calendar(&json)
+            .map_err(|e| describe_error("GraphQL", e))?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        parse_graphql_calendar(&json).ok_or_else(|| "unexpected GraphQL response".into())
+    }
+
+    /// Avatar bytes, requested at `size` pixels so GitHub resizes server-side.
+    pub fn fetch_avatar(&self, avatar_url: &str, size: u32, ttl_hours: u64) -> Fetched<Vec<u8>> {
+        let key = format!("avatar_{}_{}", avatar_key(avatar_url), size);
+        let stale = match self.cache.read_raw(&key, ttl_hours) {
+            Some(e) if e.fresh && self.policy != FetchPolicy::Refresh => {
+                return Fetched::fresh(e.value)
+            }
+            Some(e) => Some(e.value),
+            None => None,
+        };
+        if self.policy == FetchPolicy::CacheOnly {
+            return Fetched {
+                value: stale,
+                needs_refresh: true,
+            };
+        }
+        let sep = if avatar_url.contains('?') { '&' } else { '?' };
+        let url = format!("{}{}s={}", avatar_url, sep, size);
+        let result = self
+            .agent
+            .get(&url)
+            .set("User-Agent", USER_AGENT)
+            .call()
+            .map_err(|e| describe_error(&url, e))
+            .and_then(|resp| {
+                let mut data = Vec::with_capacity(32 * 1024);
+                resp.into_reader()
+                    .take(8 * 1024 * 1024)
+                    .read_to_end(&mut data)
+                    .map_err(|e| e.to_string())?;
+                Ok(data)
+            });
+        match result {
+            Ok(data) => {
+                self.cache.set_raw(&key, &data);
+                Fetched::fresh(data)
             }
             Err(e) => {
-                eprintln!("Warning: GraphQL API error: {}", e);
-                None
+                self.warn(format_args!("{}", e));
+                Fetched {
+                    value: stale,
+                    needs_refresh: true,
+                }
             }
         }
     }
+}
 
-    fn fetch_contributions_html(&self, username: &str) -> Option<ContributionData> {
-        let url = format!("https://github.com/users/{}/contributions", username);
-        match self.agent.get(&url).set("User-Agent", USER_AGENT).call() {
-            Ok(resp) => {
-                let html = resp.into_string().ok()?;
-                parse_contributions_html(&html)
-            }
-            Err(e) => {
-                eprintln!("Warning: contributions request failed: {}", e);
-                None
-            }
-        }
+/// Stable cache key for an avatar URL ("…/u/12345?v=4" -> "u_12345").
+fn avatar_key(url: &str) -> String {
+    let path = url.split('?').next().unwrap_or(url);
+    let mut parts = path.rsplit('/');
+    let last = parts.next().unwrap_or("avatar");
+    let prev = parts.next().unwrap_or("");
+    format!("{}_{}", prev, last)
+}
+
+fn describe_error(what: &str, e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => format!(
+            "GitHub rate limit reached for {} (set GITHUB_TOKEN or a token file to raise it)",
+            what
+        ),
+        ureq::Error::Status(404, _) => format!("not found: {}", what),
+        ureq::Error::Status(code, _) => format!("HTTP {} for {}", code, what),
+        ureq::Error::Transport(t) => format!("network error for {}: {}", what, t),
     }
 }
 
@@ -451,6 +549,27 @@ mod tests {
         ]);
         let names: Vec<_> = ranked.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn avatar_key_is_stable() {
+        assert_eq!(
+            avatar_key("https://avatars.githubusercontent.com/u/100982198?v=4"),
+            "u_100982198"
+        );
+    }
+
+    #[test]
+    fn cache_only_never_hits_network_and_flags_refresh() {
+        let dir = std::env::temp_dir().join(format!("ghfetch-gh-{}", std::process::id()));
+        let cache = Cache::new(dir.to_str().unwrap());
+        let client = GitHubClient::new(None, cache.clone(), FetchPolicy::CacheOnly, true);
+        let missing = client.fetch_profile("nobody", 1);
+        assert!(missing.value.is_none() && missing.needs_refresh);
+        cache.set("repos_v2_someone", &Vec::<RepoInfo>::new());
+        let hit = client.fetch_repos("someone", 1);
+        assert!(hit.value.is_some() && !hit.needs_refresh);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
