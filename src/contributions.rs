@@ -76,7 +76,7 @@ pub fn render_graph(data: &ContributionData, _max_weeks: usize) -> String {
             if day_of_week < week.days.len() {
                 let day = &week.days[day_of_week];
                 if day.date >= cutoff {
-                    let level = contribution_level(day.count);
+                    let level = day.level as u32;
                     row.push_str(&cell_for_level(level));
                 } else {
                     row.push_str(&bg_cell(Gruvbox::BG));
@@ -107,14 +107,4 @@ fn cell_for_level(level: u32) -> String {
         _ => Gruvbox::ORANGE,
     };
     bg_cell(color)
-}
-
-fn contribution_level(count: u32) -> u32 {
-    match count {
-        0 => 0,
-        1..=3 => 1,
-        4..=9 => 2,
-        10..=19 => 3,
-        _ => 4,
-    }
 }
