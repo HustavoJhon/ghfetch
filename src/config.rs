@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub username: String,
     pub github_token: Option<String>,
+    /// Where the token came from (for `--doctor`; never the token itself).
+    #[serde(skip)]
+    pub token_source: &'static str,
     pub cache: CacheConfig,
     pub display: DisplayConfig,
     pub icons: IconsConfig,
@@ -231,6 +234,61 @@ pub fn parse(contents: &str) -> Result<Config, toml::de::Error> {
     toml::from_str::<Config>(contents)
 }
 
+/// `token` file next to the config file.
+pub fn token_path() -> Option<PathBuf> {
+    config_path().and_then(|p| p.parent().map(|d| d.join("token")))
+}
+
+/// Reads the token file, refusing it if other users can read it.
+fn read_token_file(path: &Path) -> Result<Option<String>, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return Ok(None),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "ignoring {}: readable by other users (run: chmod 600 {})",
+                path.display(),
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    let token = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let token = token.trim();
+    Ok((!token.is_empty()).then(|| token.to_string()))
+}
+
+/// Picks the token: GITHUB_TOKEN, GH_TOKEN, the config file, the token file.
+pub fn resolve_token(
+    env: &dyn Fn(&str) -> Option<String>,
+    from_config: Option<String>,
+    token_file: Option<&Path>,
+) -> (Option<String>, &'static str, Option<String>) {
+    for key in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Some(t) = env(key).filter(|t| !t.trim().is_empty()) {
+            let source = if key == "GITHUB_TOKEN" {
+                "GITHUB_TOKEN"
+            } else {
+                "GH_TOKEN"
+            };
+            return (Some(t.trim().to_string()), source, None);
+        }
+    }
+    if let Some(t) = from_config.filter(|t| !t.trim().is_empty()) {
+        return (Some(t), "config file", None);
+    }
+    match token_file.map(read_token_file) {
+        Some(Ok(Some(t))) => (Some(t), "token file", None),
+        Some(Err(warning)) => (None, "none", Some(warning)),
+        _ => (None, "none", None),
+    }
+}
+
 pub fn load() -> Config {
     let mut cfg = Config::default();
 
@@ -244,8 +302,13 @@ pub fn load() -> Config {
         }
     }
 
-    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-        cfg.github_token = Some(token);
+    let env = |k: &str| std::env::var(k).ok();
+    let (token, source, warning) =
+        resolve_token(&env, cfg.github_token.take(), token_path().as_deref());
+    cfg.github_token = token;
+    cfg.token_source = source;
+    if let Some(w) = warning {
+        eprintln!("ghfetch: {}", w);
     }
 
     if let Ok(user) = std::env::var("GHFETCH_USERNAME") {
@@ -323,6 +386,46 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "username = \"mine\"\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_precedence_and_file_permissions() {
+        let dir = std::env::temp_dir().join(format!("ghfetch-tok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "from-file\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let none = |_: &str| None;
+        let gh = |k: &str| (k == "GH_TOKEN").then(|| "from-gh".to_string());
+        assert_eq!(
+            resolve_token(&gh, Some("cfg".into()), Some(&file))
+                .0
+                .as_deref(),
+            Some("from-gh")
+        );
+        assert_eq!(
+            resolve_token(&none, Some("cfg".into()), Some(&file)).1,
+            "config file"
+        );
+        let (t, src, warn) = resolve_token(&none, None, Some(&file));
+        assert_eq!(
+            (t.as_deref(), src, warn),
+            (Some("from-file"), "token file", None)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let (t, _, warn) = resolve_token(&none, None, Some(&file));
+            assert!(t.is_none() && warn.unwrap().contains("chmod 600"));
+        }
+        assert_eq!(resolve_token(&none, None, None).1, "none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

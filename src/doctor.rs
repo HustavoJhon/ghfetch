@@ -89,6 +89,7 @@ pub fn report(
         ("avatar renderer", avatar_mode_name(mode)),
         ("config", config_path),
         ("cache", config.cache.cache_dir.clone()),
+        ("github token", config.token_source.to_string()),
         ("startup hooks", {
             let hooks = crate::integration::installed_shells();
             if hooks.is_empty() {
