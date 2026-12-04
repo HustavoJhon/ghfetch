@@ -32,6 +32,8 @@ const MIN_COL: usize = 34;
 const MIN_WIDTH_FOR_AVATAR: usize = MIN_COL + GAP + 14 + MARGIN * 2;
 const MIN_AVATAR_ROWS: usize = 6;
 const MAX_AVATAR_COLS: usize = 44;
+/// Smallest avatar worth shrinking to in order to get two info columns.
+const MIN_TWO_COL_AVATAR: usize = 20;
 
 /// How the avatar ends up on screen.
 pub enum AvatarBlock {
@@ -81,7 +83,16 @@ pub fn render(
     let mut info = build_info(input, frame, width.saturating_sub(MARGIN * 2));
 
     if input.has_avatar && cfg.show_avatar && width >= MIN_WIDTH_FOR_AVATAR {
-        let max_cols = (width - MARGIN * 2 - GAP - MIN_COL).min(MAX_AVATAR_COLS);
+        // Prefer a slightly smaller avatar if that buys two info columns,
+        // which keeps the whole block shorter.
+        let room = width - MARGIN * 2 - GAP;
+        let two_col_room = room.saturating_sub(MIN_COL * 2 + COL_GAP);
+        let max_cols = if two_col_room >= MIN_TWO_COL_AVATAR {
+            two_col_room
+        } else {
+            room - MIN_COL
+        }
+        .min(MAX_AVATAR_COLS);
         let max_rows = frame.rows.saturating_sub(2).max(MIN_AVATAR_ROWS);
         let (cols, rows) = match cfg.avatar_width {
             Some(w) => {
@@ -980,6 +991,14 @@ mod tests {
         let narrow = render_at(50, 50, Painter::plain(), true);
         assert!(!narrow.contains('#'));
         assert!(narrow.contains("System"));
+    }
+
+    #[test]
+    fn prefers_two_columns_over_a_wider_avatar() {
+        let out = render_at(120, 50, Painter::plain(), true);
+        let sys_line = out.lines().find(|l| l.contains("System")).unwrap();
+        assert!(sys_line.contains("GitHub"), "{}", sys_line);
+        assert!(sys_line.starts_with(" #"));
     }
 
     #[test]
