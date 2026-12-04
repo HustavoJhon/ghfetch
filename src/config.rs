@@ -1,177 +1,63 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
-    #[serde(default = "default_username")]
     pub username: String,
-
-    #[serde(default)]
     pub github_token: Option<String>,
-
-    #[serde(default)]
     pub cache: CacheConfig,
-
-    #[serde(default)]
     pub display: DisplayConfig,
-
-    #[serde(default)]
     pub icons: IconsConfig,
-
-    #[serde(default)]
     pub profile: ProfileConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CacheConfig {
-    #[serde(default = "default_cache_ttl_avatar")]
     pub avatar_ttl_hours: u64,
-
-    #[serde(default = "default_cache_ttl_profile")]
     pub profile_ttl_hours: u64,
-
-    #[serde(default = "default_cache_ttl_contrib")]
     pub contributions_ttl_hours: u64,
-
-    #[serde(default = "default_cache_dir")]
     pub cache_dir: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DisplayConfig {
-    #[serde(default = "default_true")]
-    pub show_avatar: bool,
-
-    #[serde(default = "default_true")]
-    pub show_system_info: bool,
-
-    #[serde(default = "default_true")]
-    pub show_header: bool,
-
-    #[serde(default)]
-    pub show_greeting: bool,
-
-    #[serde(default = "default_true")]
-    pub show_contributions: bool,
-
-    #[serde(default)]
-    pub show_profile_info: bool,
-
-    #[serde(default = "default_true")]
-    pub show_top_repos: bool,
-
-    #[serde(default)]
-    pub avatar_width: Option<usize>,
-
-    #[serde(default)]
-    pub nerd_font_icons: bool,
-
-    #[serde(default = "default_max_contrib_weeks")]
-    pub max_contrib_weeks: usize,
-
-    #[serde(default = "default_avatar_mode")]
-    pub avatar_mode: String,
-
-    #[serde(default = "default_avatar_mode")]
-    pub image_protocol: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IconsConfig {
-    #[serde(default = "default_ghost_icon")]
-    pub ghost: String,
-
-    #[serde(default)]
-    pub overrides: std::collections::HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProfileConfig {
-    #[serde(default = "default_true")]
-    pub show_bio: bool,
-
-    #[serde(default = "default_true")]
-    pub show_location: bool,
-
-    #[serde(default = "default_true")]
-    pub show_company: bool,
-
-    #[serde(default = "default_true")]
-    pub show_blog: bool,
-
-    #[serde(default = "default_true")]
-    pub show_twitter: bool,
-
-    #[serde(default = "default_true")]
-    pub show_created_at: bool,
-
-    #[serde(default = "default_true")]
-    pub show_followers: bool,
-
-    #[serde(default = "default_true")]
-    pub show_following: bool,
-
-    #[serde(default = "default_true")]
-    pub show_public_repos: bool,
-
-    #[serde(default = "default_true")]
-    pub show_public_gists: bool,
-
-    #[serde(default = "default_true")]
-    pub show_hireable: bool,
-}
-
-fn default_username() -> String {
-    String::new()
-}
-
-fn default_cache_ttl_avatar() -> u64 {
-    24
-}
-fn default_cache_ttl_profile() -> u64 {
-    1
-}
-fn default_cache_ttl_contrib() -> u64 {
-    2
-}
-fn default_cache_dir() -> String {
-    ".cache/ghfetch".to_string()
-}
-fn default_true() -> bool {
-    true
-}
-fn default_max_contrib_weeks() -> usize {
-    53
-}
-fn default_ghost_icon() -> String {
-    "\u{1F47B}".to_string()
-}
-fn default_avatar_mode() -> String {
-    "auto".to_string()
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            username: default_username(),
-            github_token: None,
-            cache: CacheConfig::default(),
-            display: DisplayConfig::default(),
-            icons: IconsConfig::default(),
-            profile: ProfileConfig::default(),
-        }
-    }
 }
 
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            avatar_ttl_hours: default_cache_ttl_avatar(),
-            profile_ttl_hours: default_cache_ttl_profile(),
-            contributions_ttl_hours: default_cache_ttl_contrib(),
-            cache_dir: default_cache_dir(),
+            avatar_ttl_hours: 24,
+            profile_ttl_hours: 1,
+            contributions_ttl_hours: 2,
+            cache_dir: ".cache/ghfetch".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    pub show_avatar: bool,
+    pub show_system_info: bool,
+    /// Identity header: username, name, bio.
+    pub show_header: bool,
+    pub show_greeting: bool,
+    pub show_contributions: bool,
+    /// GitHub statistics block (followers, repos, stars, languages...).
+    pub show_profile_info: bool,
+    pub show_top_repos: bool,
+    pub max_repos: usize,
+    pub repo_descriptions: bool,
+    /// Avatar width in cells; computed from the layout when unset.
+    pub avatar_width: Option<usize>,
+    pub nerd_font_icons: bool,
+    pub max_contrib_weeks: usize,
+    /// Text avatar color depth: auto, truecolor, 256, 16, ascii.
+    pub avatar_mode: String,
+    /// Avatar renderer: auto, kitty, sixel, iterm2, blocks, ascii.
+    pub image_protocol: String,
+    /// Usage bars and the palette strip.
+    pub visuals: bool,
+    /// System rows to show, in order. Unset = built-in default list.
+    pub system_fields: Option<Vec<String>>,
 }
 
 impl Default for DisplayConfig {
@@ -179,27 +65,45 @@ impl Default for DisplayConfig {
         Self {
             show_avatar: true,
             show_system_info: true,
-            show_header: false,
+            show_header: true,
             show_greeting: false,
             show_contributions: true,
-            show_profile_info: false,
+            show_profile_info: true,
             show_top_repos: true,
+            max_repos: 5,
+            repo_descriptions: false,
             avatar_width: None,
             nerd_font_icons: false,
-            max_contrib_weeks: default_max_contrib_weeks(),
-            avatar_mode: default_avatar_mode(),
-            image_protocol: default_avatar_mode(),
+            max_contrib_weeks: 53,
+            avatar_mode: "auto".to_string(),
+            image_protocol: "auto".to_string(),
+            visuals: true,
+            system_fields: None,
         }
     }
 }
 
-impl Default for IconsConfig {
-    fn default() -> Self {
-        Self {
-            ghost: default_ghost_icon(),
-            overrides: std::collections::HashMap::new(),
-        }
-    }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IconsConfig {
+    /// Per-key Nerd Font glyph overrides (used with `nerd_font_icons`).
+    pub overrides: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub show_bio: bool,
+    pub show_location: bool,
+    pub show_company: bool,
+    pub show_blog: bool,
+    pub show_twitter: bool,
+    pub show_created_at: bool,
+    pub show_followers: bool,
+    pub show_following: bool,
+    pub show_public_repos: bool,
+    pub show_public_gists: bool,
+    pub show_hireable: bool,
 }
 
 impl Default for ProfileConfig {
@@ -249,19 +153,20 @@ fn resolve_cache_dir(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+pub fn parse(contents: &str) -> Result<Config, toml::de::Error> {
+    toml::from_str::<Config>(contents)
+}
+
 pub fn load() -> Config {
-    let path = config_path();
     let mut cfg = Config::default();
 
-    if let Some(ref p) = path {
-        if p.exists() {
-            match std::fs::read_to_string(p) {
-                Ok(contents) => match toml::from_str::<Config>(&contents) {
-                    Ok(c) => cfg = c,
-                    Err(e) => eprintln!("Warning: failed to parse config: {}", e),
-                },
-                Err(e) => eprintln!("Warning: failed to read config: {}", e),
-            }
+    if let Some(p) = config_path().filter(|p| p.exists()) {
+        match std::fs::read_to_string(&p) {
+            Ok(contents) => match parse(&contents) {
+                Ok(c) => cfg = c,
+                Err(e) => eprintln!("ghfetch: ignoring invalid config {}: {}", p.display(), e),
+            },
+            Err(e) => eprintln!("ghfetch: cannot read {}: {}", p.display(), e),
         }
     }
 
@@ -277,4 +182,38 @@ pub fn load() -> Config {
         .to_string_lossy()
         .to_string();
     cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_config_uses_defaults() {
+        let c = parse("").unwrap();
+        assert_eq!(c.display.image_protocol, "auto");
+        assert!(c.display.show_header && c.display.visuals);
+        assert_eq!(c.cache.avatar_ttl_hours, 24);
+    }
+
+    #[test]
+    fn old_configs_still_parse() {
+        // Keys written by previous versions, including the removed `ghost`.
+        let old = r#"
+            username = "me"
+            [display]
+            show_avatar = true
+            nerd_font_icons = false
+            max_contrib_weeks = 53
+            avatar_mode = "truecolor"
+            [cache]
+            avatar_ttl_hours = 24
+            [icons]
+            ghost = "x"
+        "#;
+        let c = parse(old).unwrap();
+        assert_eq!(c.username, "me");
+        assert_eq!(c.display.avatar_mode, "truecolor");
+        assert_eq!(c.cache.profile_ttl_hours, 1);
+    }
 }

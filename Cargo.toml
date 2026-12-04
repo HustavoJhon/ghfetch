@@ -17,9 +17,9 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 libc = "0.2"
 dirs = "5"
 chrono = "0.4"
-terminal_size = "0.4"
 
 [target.'cfg(not(unix))'.dependencies]
+terminal_size = "0.4"
 sysinfo = { version = "0.32", default-features = false, features = ["system", "disk"] }
 
 [profile.release]

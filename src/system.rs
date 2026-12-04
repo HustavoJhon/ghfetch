@@ -586,6 +586,13 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{:.1} {}", size, units[unit_idx])
 }
 
+pub fn percent(used: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    ((used as f64 / total as f64) * 100.0).round().min(100.0) as u8
+}
+
 impl SystemInfo {
     pub fn ram_used_str(&self) -> String {
         format_bytes(self.ram_used)
@@ -656,5 +663,7 @@ mod tests {
     fn formats_values() {
         assert_eq!(format_uptime(90061), "1d 1h 1m");
         assert_eq!(format_bytes(1536), "1.5 KiB");
+        assert_eq!(percent(1, 4), 25);
+        assert_eq!(percent(1, 0), 0);
     }
 }

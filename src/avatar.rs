@@ -1,15 +1,14 @@
 //! Avatar decoding and text rendering (half blocks / ASCII).
 
 use crate::terminal::{self, ColorSupport};
-use crate::theme::Gruvbox;
+use crate::theme::pal;
 use image::{imageops::FilterType, RgbImage};
 use std::fmt::Write;
 use std::io::Cursor;
 
-/// A text-rendered avatar: `lines.len()` rows, each `width` cells wide.
+/// A text-rendered avatar, one string per terminal row.
 pub struct AvatarArt {
     pub lines: Vec<String>,
-    pub width: usize,
 }
 
 /// Decodes the cached avatar and flattens transparency onto the Gruvbox
@@ -21,7 +20,7 @@ pub fn decode(bytes: &[u8]) -> Option<RgbImage> {
         .decode()
         .ok()?
         .into_rgba8();
-    let [br, bg, bb] = Gruvbox::COLORS[Gruvbox::BG as usize];
+    let [br, bg, bb] = pal::BG;
     let (w, h) = img.dimensions();
     let mut out = RgbImage::new(w, h);
     for (src, dst) in img.pixels().zip(out.pixels_mut()) {
@@ -71,7 +70,7 @@ pub fn render_text(img: &RgbImage, cols: usize, rows: usize, color: ColorSupport
                 .collect()
         }
     };
-    AvatarArt { lines, width: cols }
+    AvatarArt { lines }
 }
 
 fn half_block_row(img: &RgbImage, row: u32, color: ColorSupport) -> String {
@@ -196,6 +195,6 @@ mod tests {
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let out = decode(&png).unwrap();
-        assert_eq!(out.get_pixel(0, 0).0, Gruvbox::COLORS[Gruvbox::BG as usize]);
+        assert_eq!(out.get_pixel(0, 0).0, pal::BG);
     }
 }
