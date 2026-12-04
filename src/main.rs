@@ -92,7 +92,7 @@ struct Cli {
     #[arg(long, value_name = "PROTOCOL", value_parser = parse_protocol)]
     image_protocol: Option<String>,
 
-    /// Hide optional visuals (usage bars, palette strip)
+    /// Hide optional visuals (memory and disk usage bars)
     #[arg(long)]
     no_visuals: bool,
 

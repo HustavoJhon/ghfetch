@@ -254,17 +254,6 @@ fn build_info(input: &Input, frame: &Frame, width: usize) -> Vec<Line> {
         all.extend(right);
         lines.extend(render_sections(&all, p, width, input.config));
     }
-
-    let block = (width / pal::STRIP.len()).min(3);
-    if cfg.visuals && p.has_color() && block > 0 {
-        lines.push(Line::new());
-        let mut strip = Line::new();
-        let cell = "█".repeat(block);
-        for c in pal::STRIP {
-            strip.push(p, Style::fg(c), &cell);
-        }
-        lines.push(strip);
-    }
     lines
 }
 

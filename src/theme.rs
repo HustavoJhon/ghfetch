@@ -22,9 +22,6 @@ pub mod pal {
     /// Bright green, only used for the top contribution level.
     pub const GREEN_BRIGHT: Rgb = [0xb8, 0xbb, 0x26];
 
-    /// The eight accents shown in the palette strip.
-    pub const STRIP: [Rgb; 8] = [RED, GREEN, YELLOW, BLUE, PURPLE, AQUA, ORANGE, GRAY];
-
     pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
         let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
         [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
