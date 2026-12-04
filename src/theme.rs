@@ -8,7 +8,6 @@ pub type Rgb = [u8; 3];
 /// Gruvbox Dark.
 pub mod pal {
     use super::Rgb;
-    pub const BG: Rgb = [0x28, 0x28, 0x28];
     pub const BG1: Rgb = [0x3c, 0x38, 0x36];
     pub const BG2: Rgb = [0x50, 0x49, 0x45];
     pub const FG: Rgb = [0xeb, 0xdb, 0xb2];

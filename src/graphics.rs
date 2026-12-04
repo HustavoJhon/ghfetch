@@ -8,7 +8,7 @@
 use crate::terminal::ImageProtocol;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::FilterType;
-use image::{ExtendedColorType, ImageEncoder, RgbImage, RgbaImage};
+use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use std::fmt::Write;
 
 /// Cell size assumed when the terminal does not report one.
@@ -21,7 +21,7 @@ const KITTY_CHUNK: usize = 4096;
 /// at the cursor position.
 pub fn encode(
     protocol: ImageProtocol,
-    img: &RgbImage,
+    img: &RgbaImage,
     cols: usize,
     rows: usize,
     cell: Option<(u16, u16)>,
@@ -33,7 +33,7 @@ pub fn encode(
     let box_w = (cols as u32 * cw as u32).max(1);
     let box_h = (rows as u32 * ch as u32).max(1);
     let edge = box_w.min(box_h).min(MAX_EDGE);
-    let square = image::imageops::resize(img, edge, edge, FilterType::CatmullRom);
+    let square = crate::avatar::resize(img, edge, edge, FilterType::CatmullRom);
 
     match protocol {
         ImageProtocol::Kitty => {
@@ -42,14 +42,12 @@ pub fn encode(
             let cw_px = ((box_w as f64 * scale).round() as u32).max(edge);
             let ch_px = ((box_h as f64 * scale).round() as u32).max(edge);
             let mut canvas = RgbaImage::new(cw_px, ch_px);
-            for (x, y, p) in square.enumerate_pixels() {
-                canvas.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], 255]));
-            }
+            image::imageops::replace(&mut canvas, &square, 0, 0);
             let png = png_rgba(&canvas)?;
             Some(kitty(&png, cols, rows))
         }
         ImageProtocol::Iterm2 => {
-            let png = png_rgb(&square)?;
+            let png = png_rgba(&square)?;
             Some(iterm2(&png, cols, rows))
         }
         ImageProtocol::Sixel => Some(sixel(&square)),
@@ -64,19 +62,6 @@ fn png_rgba(img: &RgbaImage) -> Option<Vec<u8>> {
             img.width(),
             img.height(),
             ExtendedColorType::Rgba8,
-        )
-        .ok()?;
-    Some(out)
-}
-
-fn png_rgb(img: &RgbImage) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(64 * 1024);
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilter::Adaptive)
-        .write_image(
-            img.as_raw(),
-            img.width(),
-            img.height(),
-            ExtendedColorType::Rgb8,
         )
         .ok()?;
     Some(out)
@@ -122,16 +107,24 @@ pub fn iterm2(png: &[u8], cols: usize, rows: usize) -> String {
 }
 
 /// Sixel with a NeuQuant palette (up to 256 colors) and run-length coding.
-pub fn sixel(img: &RgbImage) -> String {
+pub fn sixel(img: &RgbaImage) -> String {
     let (w, h) = img.dimensions();
-    let rgba: Vec<u8> = img.pixels().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    let nq = color_quant::NeuQuant::new(10, 256, &rgba);
+    // Sixel has no partial transparency: pixels under the cutoff are simply
+    // not drawn (and stay transparent thanks to P2=1).
+    let visible = |p: &image::Rgba<u8>| p[3] >= crate::avatar::ALPHA_CUTOFF;
+    let mut opaque: Vec<u8> = img
+        .pixels()
+        .filter(|p| visible(p))
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect();
+    if opaque.is_empty() {
+        opaque.extend_from_slice(&[0, 0, 0, 255]);
+    }
+    let nq = color_quant::NeuQuant::new(10, 256, &opaque);
     let palette = nq.color_map_rgb();
-    let indices: Vec<u8> = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|px| nq.index_of(px) as u8)
+    let indices: Vec<Option<u8>> = img
+        .pixels()
+        .map(|p| visible(p).then(|| nq.index_of(&[p[0], p[1], p[2], 255]) as u8))
         .collect();
     let colors = palette.len() / 3;
 
@@ -154,8 +147,8 @@ pub fn sixel(img: &RgbImage) -> String {
         let band_h = (h - band).min(6);
         used.iter_mut().for_each(|u| *u = false);
         for y in band..band + band_h {
-            for x in 0..w {
-                used[indices[y * w + x] as usize] = true;
+            for idx in indices[y * w..(y + 1) * w].iter().flatten() {
+                used[*idx as usize] = true;
             }
         }
         let mut first = true;
@@ -163,7 +156,7 @@ pub fn sixel(img: &RgbImage) -> String {
             for (x, bits) in row_bits.iter_mut().enumerate() {
                 *bits = 0;
                 for dy in 0..band_h {
-                    if indices[(band + dy) * w + x] as usize == color {
+                    if indices[(band + dy) * w + x] == Some(color as u8) {
                         *bits |= 1 << dy;
                     }
                 }
@@ -233,8 +226,30 @@ pub fn base64(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn gradient(n: u32) -> RgbImage {
-        RgbImage::from_fn(n, n, |x, y| image::Rgb([(x * 4) as u8, (y * 4) as u8, 128]))
+    fn gradient(n: u32) -> RgbaImage {
+        RgbaImage::from_fn(n, n, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255])
+        })
+    }
+
+    #[test]
+    fn sixel_skips_transparent_pixels() {
+        // Top band fully transparent, bottom band opaque.
+        let img = RgbaImage::from_fn(4, 12, |_, y| {
+            image::Rgba([200, 10, 10, if y < 6 { 0 } else { 255 }])
+        });
+        let s = sixel(&img);
+        let body = s.split_once("\x1b\\").map_or(s.as_str(), |x| x.0);
+        let bands: Vec<&str> = body.split('-').collect();
+        // The first band holds only the palette ("#i;2;r;g;b"): no color is
+        // selected, so nothing is drawn there.
+        let last = bands[0].rsplit('#').next().unwrap();
+        assert!(
+            last.contains(";2;") && last.split(';').count() == 5,
+            "{}",
+            last
+        );
+        assert!(bands[1].starts_with('#'));
     }
 
     #[test]

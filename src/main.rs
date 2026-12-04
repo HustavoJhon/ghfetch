@@ -387,7 +387,7 @@ fn fnv1a(data: &[u8]) -> u64 {
     })
 }
 
-const ART_VERSION: u32 = 2;
+const ART_VERSION: u32 = 3;
 
 /// Builds the avatar for a `cols` x `rows` box, reusing a pre-rendered copy
 /// when the same avatar was already drawn at that size.
