@@ -212,6 +212,10 @@ pub fn set_startup_enabled(contents: &str, enabled: bool) -> Result<String, Stri
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| e.to_string())?;
     if !doc.contains_table("startup") {
+        if enabled == StartupConfig::default().enabled {
+            // Already the effective value: leave the user's file alone.
+            return Ok(contents.to_string());
+        }
         doc["startup"] = toml_edit::table();
     }
     let table = doc["startup"]
@@ -362,8 +366,10 @@ mod tests {
         assert_eq!(off.lines().count(), TEMPLATE.lines().count());
         let on = set_startup_enabled(&off, true).unwrap();
         assert_eq!(on, TEMPLATE);
-        // Old configs without a [startup] table get one.
-        let added = set_startup_enabled("username = \"x\"\n", false).unwrap();
+        // Old configs without a [startup] table only change when needed.
+        let old = "username = \"x\"\n";
+        assert_eq!(set_startup_enabled(old, true).unwrap(), old);
+        let added = set_startup_enabled(old, false).unwrap();
         assert!(!parse(&added).unwrap().startup.enabled);
         assert!(set_startup_enabled("not = [valid", true).is_err());
     }
