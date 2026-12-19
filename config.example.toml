@@ -1,5 +1,7 @@
 # ghfetch configuration
-# Location: ~/.config/ghfetch/config.toml (or pass --config / set GHFETCH_CONFIG)
+# Location: ~/.config/ghfetch/config.toml on Linux and Termux,
+# ~/Library/Application Support/ghfetch on macOS, %APPDATA%\ghfetch on
+# Windows (`ghfetch --doctor` shows it), or pass --config / set GHFETCH_CONFIG.
 # Every key is optional; anything left out uses the default shown here.
 
 # GitHub login. When empty, ghfetch reads `git config --global github.user`
@@ -9,7 +11,7 @@ username = ""
 # A token is optional: public data works without one. It raises the API
 # rate limit and enables the GraphQL contribution calendar. Prefer the
 # GITHUB_TOKEN / GH_TOKEN environment variables or the private token file
-# (~/.config/ghfetch/token, mode 600) over writing it here.
+# (`token` next to this file, mode 600) over writing it here.
 # github_token = ""
 
 [display]
