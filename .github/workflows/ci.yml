@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit and end-to-end tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --locked --release
+      - name: Smoke test
+        shell: bash
+        run: |
+          ./target/release/ghfetch --version
+          ./target/release/ghfetch --doctor
+          ./target/release/ghfetch -u octocat --offline --no-avatar
+      - name: Installer tests
+        if: matrix.os != 'windows-latest'
+        run: bash tests/install_test.sh
+
+  cross:
+    name: build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Termux on phones (64-bit), older phones (32-bit), the emulator.
+          - { target: aarch64-linux-android, ndk: aarch64-linux-android24 }
+          - { target: armv7-linux-androideabi, ndk: armv7a-linux-androideabi24 }
+          - { target: x86_64-linux-android, ndk: x86_64-linux-android24 }
+          - { target: x86_64-unknown-linux-musl, apt: musl-tools }
+          - { target: aarch64-unknown-linux-gnu, apt: gcc-aarch64-linux-gnu, linker: aarch64-linux-gnu-gcc }
+          # No FreeBSD linker on the runner: type-check and lint only.
+          - { target: x86_64-unknown-freebsd, check: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install cross tools
+        if: matrix.apt
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+      - name: Configure the Android NDK
+        if: matrix.ndk
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          triple="$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')"
+          lower="$(echo '${{ matrix.target }}' | tr '-' '_')"
+          echo "CC_${lower}=$bin/${{ matrix.ndk }}-clang" >> "$GITHUB_ENV"
+          echo "AR_${lower}=$bin/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${triple}_LINKER=$bin/${{ matrix.ndk }}-clang" >> "$GITHUB_ENV"
+      - name: Configure the linker
+        if: matrix.linker
+        run: |
+          triple="$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')"
+          echo "CARGO_TARGET_${triple}_LINKER=${{ matrix.linker }}" >> "$GITHUB_ENV"
+          echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=${{ matrix.linker }}" >> "$GITHUB_ENV"
+      - name: Check
+        if: matrix.check
+        env:
+          CC_x86_64_unknown_freebsd: clang
+        run: cargo clippy --locked --target ${{ matrix.target }} -- -D warnings
+      - name: Build
+        if: ${{ !matrix.check }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Run (musl only; the others need their own CPU or OS)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: ./target/${{ matrix.target }}/release/ghfetch -u octocat --offline --no-avatar
+      - uses: actions/upload-artifact@v4
+        if: ${{ !matrix.check }}
+        with:
+          name: ghfetch-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ghfetch
+          if-no-files-found: error
