@@ -131,5 +131,31 @@ check "fallback cleans bashrc" test "$(cat "$H7/.bashrc")" = "$(printf '# my bas
 out="$(sandbox "$H4" "$H4/.local/bin/ghfetch" --startup </dev/null 2>&1 || true)"
 check "startup prints nothing without a terminal" test -z "$out"
 
+# --- Termux: binary in $PREFIX/bin, bash hook in ~/.bashrc ---------------------
+HT="$(new_home termux)"
+PFX="$WORK/termux-usr"
+mkdir -p "$PFX/bin"
+sandbox "$HT" env TERMUX_VERSION=0.118.1 PREFIX="$PFX" SHELL="$PFX/bin/bash" \
+    bash "$ROOT/install.sh" --yes --no-prefetch --binary "$BIN" --user octocat >/dev/null 2>&1
+check "termux: binary in \$PREFIX/bin" test -x "$PFX/bin/ghfetch"
+check "termux: nothing in ~/.local/bin" test ! -e "$HT/.local/bin/ghfetch"
+check "termux: bash hook added" test "$(count "$BEGIN" "$HT/.bashrc")" = 1
+check "termux: config in ~/.config" test -f "$HT/.config/ghfetch/config.toml"
+sandbox "$HT" env TERMUX_VERSION=0.118.1 PREFIX="$PFX" bash "$ROOT/uninstall.sh" --yes >/dev/null
+check "termux: binary removed" test ! -e "$PFX/bin/ghfetch"
+check "termux: bashrc restored" test "$(cat "$HT/.bashrc")" = "$(printf '# my bashrc\nalias ll="ls -l"')"
+
+# --- missing toolchain: clear message, nothing installed --------------------
+HN="$(new_home notools)"
+# Core utilities only: no cargo, no C compiler.
+mkdir -p "$WORK/corebin"
+for tool in dirname basename uname cat head sed find mkdir; do
+    ln -sf "$(command -v "$tool")" "$WORK/corebin/$tool"
+done
+out="$(env -i HOME="$HN" PATH="$WORK/corebin" TERM=dumb "$(command -v bash)" "$ROOT/install.sh" --yes 2>&1 || true)"
+check "no compiler: says a C compiler is needed" grep -q "C compiler is needed" <<<"$out"
+check "no cargo: explains how to get Rust" grep -q "Rust (cargo) is needed" <<<"$out"
+check "no cargo: nothing installed" test ! -e "$HN/.local/bin/ghfetch"
+
 printf 'install tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

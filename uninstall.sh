@@ -9,7 +9,11 @@
 # explicitly asked for.
 set -euo pipefail
 
-BIN_DIR="${HOME}/.local/bin"
+if [ -n "${TERMUX_VERSION:-}" ] && [ -n "${PREFIX:-}" ]; then
+    BIN_DIR="$PREFIX/bin"
+else
+    BIN_DIR="${HOME}/.local/bin"
+fi
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ghfetch"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ghfetch"
 PURGE_CONFIG=0
@@ -22,7 +26,7 @@ Usage: bash uninstall.sh [options]
 
       --purge-config   delete $CONFIG_DIR (config and token)
       --purge-cache    delete the cache ($CACHE_DIR by default)
-      --bin-dir DIR    where ghfetch was installed (default: ~/.local/bin)
+      --bin-dir DIR    where ghfetch was installed (default: ~/.local/bin; \$PREFIX/bin in Termux)
   -y, --yes            do not ask for confirmation
   -h, --help           show this help
 EOF
@@ -55,6 +59,9 @@ fi
 if [ -x "$TARGET" ]; then
     custom_cache="$("$TARGET" --doctor 2>/dev/null | sed -n 's/^  cache  *//p' | head -n1)"
     [ -n "$custom_cache" ] && CACHE_DIR="$custom_cache"
+    # The platform's config directory (differs on macOS).
+    config_file="$("$TARGET" --print-config-path 2>/dev/null || true)"
+    [ -n "$config_file" ] && [ -z "${GHFETCH_CONFIG:-}" ] && CONFIG_DIR="$(dirname "$config_file")"
 fi
 
 # ---- startup hooks
