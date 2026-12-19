@@ -41,6 +41,10 @@ const MIN_TWO_COL_AVATAR_ROWS: usize = 8;
 const ICON_GAP: usize = 2;
 /// Usage bar length, in cells.
 const BAR: usize = 8;
+/// Narrowest value column; below it values go under their label.
+const MIN_VALUE: usize = 10;
+/// Indent of values and repository details under a label or name.
+const INDENT: usize = 2;
 
 /// How the avatar ends up on screen.
 pub enum AvatarBlock {
@@ -648,7 +652,7 @@ fn natural_width(s: &Section, p: &Painter, config: &Config, bars: bool) -> usize
 fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mut Vec<Line>) {
     let icons = config.display.nerd_font_icons;
     let label_w = label_width(s, icons);
-    let value_w = width.saturating_sub(label_w).max(8);
+    let value_w = width.saturating_sub(label_w);
     let label_style = Style::fg(s.accent);
     let (name_w, stars_w) = repo_widths(s);
 
@@ -666,12 +670,18 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                     first.pad(ICON_GAP);
                 }
                 first.push(p, label_style, label);
-                first.pad_to(label_w);
                 // Keep segment styles when the value fits on one line (the
-                // common case); otherwise wrap it under its own column.
+                // common case); otherwise wrap it under its own column, or,
+                // when that column is too narrow to keep words whole (phones,
+                // split panes), under the label across the whole width.
                 let plain: String = value.iter().map(|(t, _)| t.as_str()).collect();
                 let plain_w = display_width(&plain);
+                let whole_words = value_w >= MIN_VALUE
+                    && plain
+                        .split_whitespace()
+                        .all(|w| display_width(w) <= value_w);
                 if plain_w <= value_w {
+                    first.pad_to(label_w);
                     for (t, st) in value {
                         first.push(p, *st, t);
                     }
@@ -685,7 +695,17 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                         );
                     }
                     out.push(first);
+                } else if !whole_words {
+                    let style = value.first().map(|v| v.1).unwrap_or(Style::PLAIN);
+                    out.push(first);
+                    for part in wrap(&plain, width.saturating_sub(INDENT)) {
+                        let mut l = Line::new();
+                        l.pad(INDENT);
+                        l.push(p, style, &part);
+                        out.push(l);
+                    }
                 } else {
+                    first.pad_to(label_w);
                     let style = value.first().map(|v| v.1).unwrap_or(Style::PLAIN);
                     for (i, part) in wrap(&plain, value_w).iter().enumerate() {
                         if i == 0 {
@@ -711,21 +731,26 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                 language,
                 description,
             } => {
-                let mut meta = Line::new();
                 let g = p.glyphs();
                 let star = if icons { "\u{f005}" } else { g.star };
-                meta.push(p, Style::fg(pal::YELLOW), &format!("{} ", star));
-                meta.push(
+                let mut stars_l = Line::styled(p, Style::fg(pal::YELLOW), &format!("{} ", star));
+                stars_l.push(
                     p,
                     Style::fg(pal::FG),
                     &format!("{:>w$}", stars, w = stars_w),
                 );
-                if let Some(lang) = language {
-                    meta.pad(2);
+                let lang_l = language.as_ref().map(|lang| {
+                    let mut l = Line::new();
                     if !g.dot.is_empty() {
-                        meta.push(p, Style::fg(language_color(lang)), &format!("{} ", g.dot));
+                        l.push(p, Style::fg(language_color(lang)), &format!("{} ", g.dot));
                     }
-                    meta.push(p, Style::fg(pal::GRAY), lang);
+                    l.push(p, Style::fg(pal::GRAY), lang);
+                    l
+                });
+                let mut meta = stars_l.clone();
+                if let Some(lang) = &lang_l {
+                    meta.pad(2);
+                    meta.append(lang);
                 }
                 let name_style = Style::fg(pal::FG).bold();
                 if name_w + 2 + meta.width <= width {
@@ -737,15 +762,35 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                     for part in wrap(name, width) {
                         out.push(Line::styled(p, name_style, &part));
                     }
-                    let mut l = Line::new();
-                    l.pad(2);
-                    l.append(&meta);
-                    out.push(l);
+                    // Stars and language together, or one per line when
+                    // even that does not fit (wrapping a long language name).
+                    let room = width.saturating_sub(INDENT);
+                    let mut parts = Vec::new();
+                    if meta.width <= room {
+                        parts.push(meta);
+                    } else {
+                        parts.push(stars_l);
+                        match (language, lang_l) {
+                            (_, Some(l)) if l.width <= room => parts.push(l),
+                            (Some(lang), _) => {
+                                for part in wrap(lang, room) {
+                                    parts.push(Line::styled(p, Style::fg(pal::GRAY), &part));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for part in parts {
+                        let mut l = Line::new();
+                        l.pad(INDENT);
+                        l.append(&part);
+                        out.push(l);
+                    }
                 }
                 if let Some(desc) = description {
-                    for part in wrap(desc, width.saturating_sub(2)) {
+                    for part in wrap(desc, width.saturating_sub(INDENT)) {
                         let mut l = Line::new();
-                        l.pad(2);
+                        l.pad(INDENT);
                         l.push(p, Style::fg(pal::GRAY), &part);
                         out.push(l);
                     }
@@ -1110,6 +1155,77 @@ mod tests {
                         line
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_terminals_never_overflow_with_icons_bars_or_ascii() {
+        let mut cfg = Config::default();
+        cfg.display.repo_descriptions = true;
+        let (prof, mut rep, sys) = (profile(), repos(), system());
+        rep[0].language = Some("Jupyter Notebook".into());
+        rep[0].stargazers_count = 123_456;
+        for icons in [false, true] {
+            cfg.display.nerd_font_icons = icons;
+            let input = Input {
+                config: &cfg,
+                username: "fallback",
+                system: Some(&sys),
+                profile: Some(&prof),
+                repos: Some(&rep),
+                has_avatar: true,
+                remote_note: None,
+            };
+            for painter in [
+                Painter::new(ColorSupport::TrueColor),
+                Painter::plain(),
+                Painter::new(ColorSupport::Color16).with_ascii(true),
+            ] {
+                for cols in 20..=70 {
+                    let out = render(&input, &frame(cols, 40, painter), &mut |c, r| {
+                        Some(AvatarBlock::Text(AvatarArt {
+                            lines: vec!["#".repeat(c); r],
+                        }))
+                    });
+                    for line in out.lines() {
+                        assert!(
+                            display_width(line) <= cols,
+                            "icons={} cols={} {:?}",
+                            icons,
+                            cols,
+                            line
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phone_widths_keep_words_whole() {
+        // Termux in portrait: 30-45 columns. Values that do not fit next to
+        // their label move under it instead of being cut mid-word.
+        for cols in [30, 34, 40, 45] {
+            let out = render_typical(cols, 60);
+            for word in [
+                "6.12.10-arch1-1",
+                "GeForce",
+                "1200",
+                "(pacman)",
+                "following",
+            ] {
+                assert!(
+                    out.lines().any(|l| l.contains(word)),
+                    "cols={} split {:?}:\n{}",
+                    cols,
+                    word,
+                    out
+                );
+            }
+            // Still the same dashboard: identity, then every section.
+            for title in ["octocat", "SYSTEM", "GITHUB", "REPOSITORIES"] {
+                assert!(out.contains(title), "cols={} {}", cols, title);
             }
         }
     }
