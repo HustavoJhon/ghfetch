@@ -476,7 +476,17 @@ fn terminal(ancestors: &[String], termux: bool) -> String {
     if let Some(name) = process::terminal_ancestor(ancestors) {
         return pretty_terminal_name(&name);
     }
-    env("TERM").unwrap_or_else(unknown)
+    // No terminal in the process tree (WSL, a Windows console, a login
+    // on a virtual console): use what the environment identifies.
+    let kind = crate::terminal::detect_kind(&env, ancestors);
+    if kind != crate::terminal::TerminalKind::Unknown {
+        return kind.name().to_string();
+    }
+    match env("TERM").filter(|t| !t.is_empty()) {
+        Some(term) => term,
+        None if cfg!(windows) => "Windows Console".to_string(),
+        None => unknown(),
+    }
 }
 
 pub fn pretty_terminal_name(raw: &str) -> String {

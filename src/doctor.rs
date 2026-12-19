@@ -38,11 +38,7 @@ pub fn report(
     startup: Result<(), Skip>,
 ) -> Vec<(&'static str, String)> {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
-    let native = caps
-        .kind
-        .native_image_protocol()
-        .map(|p| p.name())
-        .unwrap_or("none");
+    let native = caps.image.map(|p| p.name()).unwrap_or("none");
     let requested = match choice {
         ProtocolChoice::Auto => "auto".to_string(),
         ProtocolChoice::Force(p) => format!("{} (forced)", p.name()),
@@ -150,6 +146,7 @@ mod tests {
             cell_px: None,
             color: ColorSupport::TrueColor,
             kind: TerminalKind::Foot,
+            image: Some(ImageProtocol::Sixel),
             multiplexer: Some("tmux"),
             ssh: false,
         };

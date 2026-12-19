@@ -18,7 +18,17 @@
 //! | Alacritty | no             | no    | no            |
 //!
 //! Auto mode picks a protocol only for terminals in this table that are known
-//! to support it out of the box. Everything else falls back to text.
+//! to support it out of the box (Konsole from 22.04, the first release with
+//! sixel). Everything else falls back to text, including terminals whose
+//! newest versions gained an image protocol that cannot be confirmed
+//! without querying the terminal (Windows Terminal, Termux, VTE).
+//!
+//! The terminal's name only seeds the defaults: the color depth also
+//! follows `COLORTERM`, `TERM` and `NO_COLOR`, Windows consoles must accept
+//! VT processing, sixel needs the cell size in pixels, and the character
+//! set follows the locale (see [`detect_unicode`]).
+
+use crate::platform;
 
 use crate::process;
 
@@ -96,6 +106,10 @@ pub enum TerminalKind {
     /// The classic Windows console host (conhost), with VT processing on.
     WindowsConsole,
     ConEmu,
+    Termux,
+    GnomeTerminal,
+    /// The Linux virtual console (TERM=linux): 16 colors, a small font.
+    LinuxConsole,
     Unknown,
 }
 
@@ -116,11 +130,15 @@ impl TerminalKind {
             TerminalKind::WindowsTerminal => "Windows Terminal",
             TerminalKind::WindowsConsole => "Windows Console",
             TerminalKind::ConEmu => "ConEmu",
+            TerminalKind::Termux => "Termux",
+            TerminalKind::GnomeTerminal => "GNOME Terminal",
+            TerminalKind::LinuxConsole => "Linux console",
             TerminalKind::Unknown => "unknown",
         }
     }
 
-    /// The protocol auto mode uses for this terminal, if any.
+    /// The protocol this terminal family implements (see the table above);
+    /// [`image_support`] also checks the version where that matters.
     pub fn native_image_protocol(self) -> Option<ImageProtocol> {
         match self {
             TerminalKind::Kitty | TerminalKind::Ghostty => Some(ImageProtocol::Kitty),
@@ -141,6 +159,8 @@ pub struct Capabilities {
     pub cell_px: Option<(u16, u16)>,
     pub color: ColorSupport,
     pub kind: TerminalKind,
+    /// Image protocol auto mode may use here.
+    pub image: Option<ImageProtocol>,
     pub multiplexer: Option<&'static str>,
     pub ssh: bool,
 }
@@ -198,11 +218,20 @@ pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
     if has(env, "ConEmuPID") || env("ConEmuANSI").as_deref() == Some("ON") {
         return TerminalKind::ConEmu;
     }
-    if konsole_supports_sixel(env) {
+    if has(env, "KONSOLE_VERSION") {
         return TerminalKind::Konsole;
+    }
+    if platform::is_termux(env) {
+        return TerminalKind::Termux;
+    }
+    if has(env, "GNOME_TERMINAL_SCREEN") || has(env, "GNOME_TERMINAL_SERVICE") {
+        return TerminalKind::GnomeTerminal;
     }
     if has(env, "VTE_VERSION") {
         return TerminalKind::Vte;
+    }
+    if term == "linux" {
+        return TerminalKind::LinuxConsole;
     }
     // TERM may have been overridden (e.g. TERM=xterm-256color in foot.ini):
     // fall back to the process that owns the pty.
@@ -214,6 +243,8 @@ pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
             "alacritty" => return TerminalKind::Alacritty,
             "wezterm-gui" | "wezterm" => return TerminalKind::WezTerm,
             "konsole" => return TerminalKind::Konsole,
+            "gnome-terminal-" | "gnome-terminal-server" => return TerminalKind::GnomeTerminal,
+            "com.termux" => return TerminalKind::Termux,
             "xterm" => return TerminalKind::Xterm,
             "WindowsTerminal" | "OpenConsole" => return TerminalKind::WindowsTerminal,
             _ => {}
@@ -225,11 +256,16 @@ pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
     TerminalKind::Unknown
 }
 
-/// Konsole gained sixel support in 22.04 (KONSOLE_VERSION=220400).
-fn konsole_supports_sixel(env: EnvFn) -> bool {
-    env("KONSOLE_VERSION")
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .is_some_and(|v| v >= 220400)
+/// The image protocol auto mode may use. Konsole gained sixel in 22.04
+/// (KONSOLE_VERSION=220400); older versions draw nothing.
+pub fn image_support(kind: TerminalKind, env: EnvFn) -> Option<ImageProtocol> {
+    if kind == TerminalKind::Konsole {
+        let version = env("KONSOLE_VERSION").and_then(|v| v.trim().parse::<u32>().ok());
+        if !version.is_some_and(|v| v >= 220400) {
+            return None;
+        }
+    }
+    kind.native_image_protocol()
 }
 
 pub fn detect_multiplexer(env: EnvFn) -> Option<&'static str> {
@@ -272,7 +308,10 @@ pub fn detect_color(env: EnvFn, kind: TerminalKind) -> ColorSupport {
         | TerminalKind::VsCode
         | TerminalKind::WindowsTerminal
         | TerminalKind::WindowsConsole
-        | TerminalKind::ConEmu => return ColorSupport::TrueColor,
+        | TerminalKind::ConEmu
+        | TerminalKind::Termux
+        | TerminalKind::GnomeTerminal
+        | TerminalKind::Vte => return ColorSupport::TrueColor,
         TerminalKind::AppleTerminal => return ColorSupport::Color256,
         _ => {}
     }
@@ -318,7 +357,7 @@ pub fn select_avatar_mode(
             if caps.multiplexer.is_some() || color_override.is_some() {
                 return text;
             }
-            match caps.kind.native_image_protocol() {
+            match caps.image {
                 Some(p) if image_ok(p) => AvatarMode::Image(p),
                 _ => text,
             }
@@ -448,6 +487,7 @@ pub fn detect() -> Capabilities {
             detect_color(&env, kind)
         },
         kind,
+        image: image_support(kind, &env),
         multiplexer: detect_multiplexer(&env),
         ssh: detect_ssh(&env),
     }
@@ -541,6 +581,7 @@ mod tests {
             cell_px: Some((10, 20)),
             color: ColorSupport::TrueColor,
             kind,
+            image: kind.native_image_protocol(),
             multiplexer: None,
             ssh: false,
         }
@@ -566,8 +607,18 @@ mod tests {
         );
         assert_eq!(
             kind(&[("KONSOLE_VERSION", "210800")]),
-            TerminalKind::Unknown
+            TerminalKind::Konsole
         );
+        assert_eq!(
+            kind(&[("TERMUX_VERSION", "0.118.1"), ("TERM", "xterm-256color")]),
+            TerminalKind::Termux
+        );
+        assert_eq!(
+            kind(&[("GNOME_TERMINAL_SCREEN", "/org/x"), ("VTE_VERSION", "7600")]),
+            TerminalKind::GnomeTerminal
+        );
+        assert_eq!(kind(&[("VTE_VERSION", "7600")]), TerminalKind::Vte);
+        assert_eq!(kind(&[("TERM", "linux")]), TerminalKind::LinuxConsole);
         assert_eq!(kind(&[("TERM", "xterm-256color")]), TerminalKind::Unknown);
     }
 
@@ -624,6 +675,35 @@ mod tests {
     }
 
     #[test]
+    fn images_only_where_the_version_supports_them() {
+        let konsole =
+            |v: &str| image_support(TerminalKind::Konsole, &env_of(&[("KONSOLE_VERSION", v)]));
+        assert_eq!(konsole("230804"), Some(ImageProtocol::Sixel));
+        assert_eq!(konsole("220400"), Some(ImageProtocol::Sixel));
+        assert_eq!(konsole("210800"), None);
+        assert_eq!(konsole("garbage"), None);
+        let none = env_of(&[]);
+        for k in [
+            TerminalKind::Termux,
+            TerminalKind::WindowsTerminal,
+            TerminalKind::WindowsConsole,
+            TerminalKind::GnomeTerminal,
+            TerminalKind::Vte,
+            TerminalKind::LinuxConsole,
+            TerminalKind::AppleTerminal,
+            TerminalKind::Unknown,
+        ] {
+            assert_eq!(image_support(k, &none), None, "{:?}", k);
+        }
+        let mut c = caps(TerminalKind::Konsole);
+        c.image = None;
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Blocks(ColorSupport::TrueColor)
+        );
+    }
+
+    #[test]
     fn protocols_match_real_terminal_support() {
         // kitty and foot do not share a protocol; Alacritty has none.
         assert_eq!(
@@ -663,6 +743,22 @@ mod tests {
         assert_eq!(
             detect_color(&env_of(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]), k),
             ColorSupport::Ascii
+        );
+        // Termux and VTE terminals do 24-bit color without COLORTERM; the
+        // Linux console has 16 colors.
+        for k in [
+            TerminalKind::Termux,
+            TerminalKind::Vte,
+            TerminalKind::GnomeTerminal,
+        ] {
+            assert_eq!(
+                detect_color(&env_of(&[("TERM", "xterm-256color")]), k),
+                ColorSupport::TrueColor
+            );
+        }
+        assert_eq!(
+            detect_color(&env_of(&[("TERM", "linux")]), TerminalKind::LinuxConsole),
+            ColorSupport::Color16
         );
         // Terminal.app advertises TERM_PROGRAM but has no truecolor.
         assert_eq!(
