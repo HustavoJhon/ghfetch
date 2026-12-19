@@ -150,6 +150,10 @@ struct Cli {
     #[arg(long, hide = true)]
     print_user: bool,
 
+    /// Print the config file path for this platform, then exit (installer)
+    #[arg(long, hide = true)]
+    print_config_path: bool,
+
     /// Print terminal compatibility diagnostics and exit
     #[arg(long)]
     doctor: bool,
@@ -633,6 +637,14 @@ fn main() {
                 eprintln!("ghfetch: {}", e);
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+
+    if cli.print_config_path {
+        match config::config_path() {
+            Some(p) => println!("{}", p.display()),
+            None => std::process::exit(1),
         }
         return;
     }
