@@ -33,6 +33,10 @@ sandbox() {
         "$@"
 }
 
+# The platform's config directory for a sandboxed HOME, as ghfetch sees it
+# (~/.config/ghfetch on Linux, ~/Library/Application Support/ghfetch on macOS).
+cfgdir() { dirname "$(sandbox "$1" "$BIN" --print-config-path)"; }
+
 install_in() { local home="$1"; shift; sandbox "$home" bash "$ROOT/install.sh" --yes --no-prefetch --binary "$BIN" "$@" >/dev/null 2>&1; }
 uninstall_in() { local home="$1"; shift; sandbox "$home" bash "$ROOT/uninstall.sh" --yes "$@" >/dev/null; }
 count() { grep -cxF "$1" "$2" 2>/dev/null || true; }
@@ -50,36 +54,36 @@ new_home() {
 H="$(new_home fresh)"
 install_in "$H" --user octocat
 check "binary installed" test -x "$H/.local/bin/ghfetch"
-check "config created" test -f "$H/.config/ghfetch/config.toml"
-check "username written" grep -qx 'username = "octocat"' "$H/.config/ghfetch/config.toml"
+check "config created" test -f "$(cfgdir "$H")/config.toml"
+check "username written" grep -qx 'username = "octocat"' "$(cfgdir "$H")/config.toml"
 check "zsh hook added once" test "$(count "$BEGIN" "$H/.zshrc")" = 1
 check "bashrc untouched for zsh users" test "$(count "$BEGIN" "$H/.bashrc")" = 0
 check "hook points at installed binary" grep -qF "'$H/.local/bin/ghfetch' --startup" "$H/.zshrc"
-check "no token file without asking" test ! -e "$H/.config/ghfetch/token"
+check "no token file without asking" test ! -e "$(cfgdir "$H")/token"
 
 # --- idempotent re-install ------------------------------------------------
-cfg_before="$(cksum < "$H/.config/ghfetch/config.toml")"
+cfg_before="$(cksum < "$(cfgdir "$H")/config.toml")"
 zsh_before="$(cksum < "$H/.zshrc")"
 install_in "$H" --user someone-else
-check "re-install keeps config" test "$(cksum < "$H/.config/ghfetch/config.toml")" = "$cfg_before"
+check "re-install keeps config" test "$(cksum < "$(cfgdir "$H")/config.toml")" = "$cfg_before"
 check "re-install does not duplicate hook" test "$(cksum < "$H/.zshrc")" = "$zsh_before"
 
 # --- existing config is never overwritten ----------------------------------
 H2="$(new_home existing)"
-mkdir -p "$H2/.config/ghfetch"
-printf 'username = "mine"\n# custom\n' > "$H2/.config/ghfetch/config.toml"
+mkdir -p "$(cfgdir "$H2")"
+printf 'username = "mine"\n# custom\n' > "$(cfgdir "$H2")/config.toml"
 install_in "$H2" --user other
-check "existing config preserved" test "$(cat "$H2/.config/ghfetch/config.toml")" = "$(printf 'username = "mine"\n# custom')"
+check "existing config preserved" test "$(cat "$(cfgdir "$H2")/config.toml")" = "$(printf 'username = "mine"\n# custom')"
 
 # --- --no-startup / --update ------------------------------------------------
 H3="$(new_home nostartup)"
 install_in "$H3" --user octocat --no-startup
 check "--no-startup adds no hook" test "$(count "$BEGIN" "$H3/.zshrc")" = 0
 printf 'old binary' > "$H3/.local/bin/ghfetch"
-cfg3="$(cksum < "$H3/.config/ghfetch/config.toml")"
+cfg3="$(cksum < "$(cfgdir "$H3")/config.toml")"
 install_in "$H3" --update
 check "--update replaces binary" cmp -s "$BIN" "$H3/.local/bin/ghfetch"
-check "--update keeps config" test "$(cksum < "$H3/.config/ghfetch/config.toml")" = "$cfg3"
+check "--update keeps config" test "$(cksum < "$(cfgdir "$H3")/config.toml")" = "$cfg3"
 check "--update adds no hook" test "$(count "$BEGIN" "$H3/.zshrc")" = 0
 
 # --- shells -------------------------------------------------------------
@@ -109,10 +113,10 @@ mkdir -p "$H/.cache/ghfetch" && printf '{}' > "$H/.cache/ghfetch/profile_x.json"
 uninstall_in "$H"
 check "binary removed" test ! -e "$H/.local/bin/ghfetch"
 check "zshrc restored exactly" test "$(cat "$H/.zshrc")" = "$(printf '# my zshrc\nsetopt autocd')"
-check "config kept" test -f "$H/.config/ghfetch/config.toml"
+check "config kept" test -f "$(cfgdir "$H")/config.toml"
 check "cache kept" test -f "$H/.cache/ghfetch/profile_x.json"
 uninstall_in "$H" --purge-config --purge-cache
-check "config purged on request" test ! -e "$H/.config/ghfetch"
+check "config purged on request" test ! -e "$(cfgdir "$H")"
 check "cache purged on request" test ! -e "$H/.cache/ghfetch"
 
 uninstall_in "$H5"
@@ -140,7 +144,7 @@ sandbox "$HT" env TERMUX_VERSION=0.118.1 PREFIX="$PFX" SHELL="$PFX/bin/bash" \
 check "termux: binary in \$PREFIX/bin" test -x "$PFX/bin/ghfetch"
 check "termux: nothing in ~/.local/bin" test ! -e "$HT/.local/bin/ghfetch"
 check "termux: bash hook added" test "$(count "$BEGIN" "$HT/.bashrc")" = 1
-check "termux: config in ~/.config" test -f "$HT/.config/ghfetch/config.toml"
+check "termux: config created" test -f "$(cfgdir "$HT")/config.toml"
 sandbox "$HT" env TERMUX_VERSION=0.118.1 PREFIX="$PFX" bash "$ROOT/uninstall.sh" --yes >/dev/null
 check "termux: binary removed" test ! -e "$PFX/bin/ghfetch"
 check "termux: bashrc restored" test "$(cat "$HT/.bashrc")" = "$(printf '# my bashrc\nalias ll="ls -l"')"
