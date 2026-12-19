@@ -50,14 +50,15 @@ pub fn gather() -> SystemInfo {
     let wm = window_manager();
     let desktop_env = desktop_env();
 
+    let cpu = cpu_name(&sys);
     SystemInfo {
         os_pretty: os_pretty(),
         arch: std::env::consts::ARCH.to_string(),
         kernel: System::kernel_version().unwrap_or_else(unknown),
         hostname: System::host_name().unwrap_or_else(unknown),
         device: device(),
-        cpu: cpu_name(&sys),
-        gpu: gpu(),
+        gpu: gpu(&cpu),
+        cpu,
         ram_used: sys.used_memory(),
         ram_total: sys.total_memory(),
         disk_used,
@@ -208,7 +209,8 @@ pub fn clean_cpu_brand(brand: &str) -> String {
 
 // ---------------------------------------------------------------- GPU
 
-fn gpu() -> String {
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn gpu(cpu: &str) -> String {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let names = linux_gpus();
@@ -221,6 +223,11 @@ fn gpu() -> String {
     }
     #[cfg(target_os = "macos")]
     {
+        // Apple Silicon: the GPU is part of the chip ("Apple M2 (8)"), so
+        // the slow system_profiler call is only needed on Intel Macs.
+        if cpu.starts_with("Apple ") {
+            return cpu.split(" (").next().unwrap_or(cpu).to_string();
+        }
         if let Ok(out) = Command::new("system_profiler")
             .arg("SPDisplaysDataType")
             .output()
@@ -387,6 +394,13 @@ fn lspci_gpu() -> Option<String> {
 /// `/data`, where the Termux home is. On macOS "/" is the sealed system
 /// volume and user files are on the Data volume.
 fn disk_target(termux: bool) -> (PathBuf, String) {
+    if cfg!(windows) {
+        let drive = std::env::var("SystemDrive")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "C:".to_string());
+        return (PathBuf::from(format!("{}\\", drive)), drive);
+    }
     if termux {
         if let Some(home) = dirs::home_dir() {
             return (home, "/data".to_string());
@@ -419,12 +433,16 @@ fn disk_usage(path: &Path) -> (u64, u64) {
     (total.saturating_sub(free), total)
 }
 
+/// Windows: the volume mounted at `path` (the system drive), else the
+/// first one listed.
 #[cfg(not(unix))]
-fn disk_usage(_path: &Path) -> (u64, u64) {
+fn disk_usage(path: &Path) -> (u64, u64) {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    disks
-        .list()
-        .first()
+    let want = path.to_string_lossy().to_ascii_uppercase();
+    let list = disks.list();
+    list.iter()
+        .find(|d| d.mount_point().to_string_lossy().to_ascii_uppercase() == want)
+        .or_else(|| list.first())
         .map(|d| {
             (
                 d.total_space().saturating_sub(d.available_space()),
@@ -633,6 +651,21 @@ fn packages(termux: Option<&Path>) -> String {
             count_dirs("/opt/homebrew/Cellar") + count_dirs("/usr/local/Cellar"),
             "brew",
         );
+        push(
+            count_dirs("/opt/homebrew/Caskroom") + count_dirs("/usr/local/Caskroom"),
+            "brew-cask",
+        );
+    } else if cfg!(any(target_os = "openbsd", target_os = "netbsd")) {
+        push(count_dirs("/var/db/pkg"), "pkg");
+    } else if cfg!(windows) {
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let home = dirs::home_dir().unwrap_or_default();
+        let scoop = env("SCOOP").unwrap_or_else(|| home.join("scoop"));
+        // Scoop lists itself among its apps.
+        push(count_dirs(scoop.join("apps")).saturating_sub(1), "scoop");
+        let choco =
+            env("ChocolateyInstall").unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\chocolatey"));
+        push(count_dirs(choco.join("lib")), "choco");
     }
 
     if counts.is_empty() {
