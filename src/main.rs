@@ -724,7 +724,9 @@ fn main() {
             None => {
                 eprintln!("ghfetch: could not detect your GitHub username.");
                 eprintln!("  Pass it once:      ghfetch -u YOUR_USER");
-                eprintln!("  Or set it in:      ~/.config/ghfetch/config.toml");
+                if let Some(path) = config::config_path() {
+                    eprintln!("  Or set it in:      {}", path.display());
+                }
                 eprintln!("  Or run:            git config --global github.user YOUR_USER");
                 std::process::exit(1);
             }
