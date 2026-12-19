@@ -44,7 +44,7 @@ pub fn gather() -> SystemInfo {
 
     let env = |k: &str| std::env::var(k).ok();
     let termux = platform::termux_prefix(&env);
-    let ancestors = process::ancestors(12);
+    let ancestors = process::ancestors();
     let (disk_path, disk_label) = disk_target(termux.is_some());
     let (disk_used, disk_total) = disk_usage(&disk_path);
     let wm = window_manager();
@@ -63,8 +63,8 @@ pub fn gather() -> SystemInfo {
         disk_used,
         disk_total,
         disk_label,
-        shell: shell(&ancestors),
-        terminal: terminal(&ancestors, termux.is_some()),
+        shell: shell(ancestors),
+        terminal: terminal(ancestors, termux.is_some()),
         desktop_env,
         wm,
         resolution: resolution(),
@@ -478,6 +478,8 @@ pub fn pretty_terminal_name(raw: &str) -> String {
         "tmux" | "tmux: server" => "tmux",
         "sshd" | "sshd-session" => "SSH",
         "com.termux" => "Termux",
+        "windowsterminal" | "openconsole" => "Windows Terminal",
+        "conhost" => "Windows Console",
         _ => return raw.to_string(),
     };
     pretty.to_string()

@@ -339,8 +339,8 @@ pub fn window_size() -> Option<WindowSize> {
 
 pub fn detect() -> Capabilities {
     let env = |k: &str| std::env::var(k).ok();
-    let ancestors = process::ancestors(12);
-    let kind = detect_kind(&env, &ancestors);
+    let ancestors = process::ancestors();
+    let kind = detect_kind(&env, ancestors);
     let is_tty = stdout_is_tty();
     let (cols, rows, cell_px) = if is_tty {
         window_size().unwrap_or((80, 24, None))

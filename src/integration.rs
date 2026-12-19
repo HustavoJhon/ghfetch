@@ -221,7 +221,7 @@ pub fn resolve_shells(which: &str) -> Result<Vec<Shell>, String> {
         "all" => Ok(Shell::ALL.to_vec()),
         "auto" => {
             let login = std::env::var("SHELL").ok();
-            detect_shell(login.as_deref(), &process::ancestors(8))
+            detect_shell(login.as_deref(), process::ancestors())
                 .map(|s| vec![s])
                 .ok_or_else(|| {
                     "could not detect a supported shell (zsh, bash, fish); pass one explicitly"
