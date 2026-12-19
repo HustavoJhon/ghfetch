@@ -5,6 +5,9 @@
 //! (terminals fall back to it through fontconfig even when it is not the
 //! main font), and the session must be local and able to draw Unicode.
 //! Without icons the labels are simply shown on their own.
+//!
+//! Termux is different: it draws everything with one font,
+//! `~/.termux/font.ttf`, and has no fallback, so only that file counts.
 
 use std::path::{Path, PathBuf};
 
@@ -113,9 +116,50 @@ pub fn decide(
         return Decision::Unsupported("output is not a terminal");
     }
     let env = |k: &str| std::env::var(k).ok();
+    let home = dirs::home_dir();
     resolve(mode, env("TERM").as_deref(), ssh, || {
-        find_nerd_font(&font_dirs(&env, dirs::home_dir().as_deref()))
+        if crate::platform::is_termux(&env) {
+            let font = home?.join(".termux/font.ttf");
+            return font_is_nerd(&font).then_some(font);
+        }
+        find_nerd_font(&font_dirs(&env, home.as_deref()))
     })
+}
+
+/// Whether a TrueType/OpenType font names itself a Nerd Font. Only the
+/// table directory and the `name` table are read, not the glyphs.
+pub fn font_is_nerd(path: &Path) -> bool {
+    name_table(path).is_some_and(|t| {
+        let ascii = t.windows(4).any(|w| w.eq_ignore_ascii_case(b"nerd"));
+        // Windows-platform names are UTF-16BE.
+        let utf16 = t
+            .windows(8)
+            .any(|w| w.eq_ignore_ascii_case(b"\0N\0e\0r\0d"));
+        ascii || utf16
+    })
+}
+
+fn name_table(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).ok()?;
+    let tables = u16::from_be_bytes([head[4], head[5]]) as usize;
+    if tables == 0 || tables > 256 {
+        return None; // not an sfnt font (or a collection)
+    }
+    let mut dir = vec![0u8; tables * 16];
+    f.read_exact(&mut dir).ok()?;
+    let rec = dir.chunks(16).find(|r| &r[..4] == b"name")?;
+    let be32 = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64;
+    let (offset, len) = (be32(&rec[8..12]), be32(&rec[12..16]));
+    if len > 1 << 20 {
+        return None;
+    }
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut table = vec![0u8; len as usize];
+    f.read_exact(&mut table).ok()?;
+    Some(table)
 }
 
 /// Font directories to search, most specific first.
@@ -276,6 +320,35 @@ mod tests {
         let found = find_nerd_font(&[PathBuf::from("/nonexistent"), root.clone()]).unwrap();
         assert!(found.ends_with("JetBrainsMonoNerdFont-Regular.ttf"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A minimal sfnt file: one `name` table holding `name` as UTF-16BE.
+    fn fake_font(path: &Path, name: &str) {
+        let table: Vec<u8> = name.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        let mut f = vec![0, 1, 0, 0, 0, 1, 0, 16, 0, 0, 0, 0];
+        f.extend_from_slice(b"name");
+        f.extend_from_slice(&[0; 4]);
+        f.extend_from_slice(&(28u32).to_be_bytes());
+        f.extend_from_slice(&(table.len() as u32).to_be_bytes());
+        f.extend_from_slice(&table);
+        std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn reads_the_font_name_from_the_name_table() {
+        let dir = std::env::temp_dir().join(format!("ghfetch-ttf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nerd = dir.join("font.ttf");
+        fake_font(&nerd, "JetBrainsMono Nerd Font");
+        assert!(font_is_nerd(&nerd));
+        let plain = dir.join("plain.ttf");
+        fake_font(&plain, "DejaVu Sans Mono");
+        assert!(!font_is_nerd(&plain));
+        // Missing, empty or garbage files are simply "not a Nerd Font".
+        std::fs::write(dir.join("junk.ttf"), b"nerd, but not a font").unwrap();
+        assert!(!font_is_nerd(&dir.join("junk.ttf")));
+        assert!(!font_is_nerd(&dir.join("missing.ttf")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
