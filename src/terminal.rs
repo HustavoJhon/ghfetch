@@ -92,6 +92,10 @@ pub enum TerminalKind {
     VsCode,
     Vte,
     Xterm,
+    WindowsTerminal,
+    /// The classic Windows console host (conhost), with VT processing on.
+    WindowsConsole,
+    ConEmu,
     Unknown,
 }
 
@@ -109,6 +113,9 @@ impl TerminalKind {
             TerminalKind::VsCode => "VS Code",
             TerminalKind::Vte => "VTE-based",
             TerminalKind::Xterm => "xterm",
+            TerminalKind::WindowsTerminal => "Windows Terminal",
+            TerminalKind::WindowsConsole => "Windows Console",
+            TerminalKind::ConEmu => "ConEmu",
             TerminalKind::Unknown => "unknown",
         }
     }
@@ -182,6 +189,15 @@ pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
     if has(env, "ALACRITTY_WINDOW_ID") || has(env, "ALACRITTY_SOCKET") || term == "alacritty" {
         return TerminalKind::Alacritty;
     }
+    // Inherited by everything started from Windows Terminal (and forwarded
+    // into WSL), so it is checked after the terminals that set their own
+    // TERM.
+    if has(env, "WT_SESSION") {
+        return TerminalKind::WindowsTerminal;
+    }
+    if has(env, "ConEmuPID") || env("ConEmuANSI").as_deref() == Some("ON") {
+        return TerminalKind::ConEmu;
+    }
     if konsole_supports_sixel(env) {
         return TerminalKind::Konsole;
     }
@@ -199,6 +215,7 @@ pub fn detect_kind(env: EnvFn, ancestors: &[String]) -> TerminalKind {
             "wezterm-gui" | "wezterm" => return TerminalKind::WezTerm,
             "konsole" => return TerminalKind::Konsole,
             "xterm" => return TerminalKind::Xterm,
+            "WindowsTerminal" | "OpenConsole" => return TerminalKind::WindowsTerminal,
             _ => {}
         }
     }
@@ -252,7 +269,10 @@ pub fn detect_color(env: EnvFn, kind: TerminalKind) -> ColorSupport {
         | TerminalKind::Alacritty
         | TerminalKind::Konsole
         | TerminalKind::ITerm2
-        | TerminalKind::VsCode => return ColorSupport::TrueColor,
+        | TerminalKind::VsCode
+        | TerminalKind::WindowsTerminal
+        | TerminalKind::WindowsConsole
+        | TerminalKind::ConEmu => return ColorSupport::TrueColor,
         TerminalKind::AppleTerminal => return ColorSupport::Color256,
         _ => {}
     }
@@ -337,10 +357,79 @@ pub fn window_size() -> Option<WindowSize> {
     terminal_size::terminal_size().map(|(w, h)| (w.0 as usize, h.0 as usize, None))
 }
 
+/// What the Windows console allows on stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    /// A console with VT processing on: escape sequences work.
+    Vt,
+    /// A console that refused VT processing (before Windows 10): escape
+    /// sequences would be printed literally.
+    Legacy,
+    /// Not a Windows console: a pipe, a file, or a Unix-style pty such as
+    /// mintty's (Git Bash, MSYS2), which understands escape sequences.
+    Other,
+}
+
+/// Turns on VT processing for stdout and stderr. Windows 10+ consoles
+/// support it but leave it off for programs that do not ask.
+#[cfg(windows)]
+pub fn prepare_console() -> Console {
+    use std::ffi::c_void;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
+    }
+    let enable = |which: u32| -> Console {
+        // SAFETY: plain Win32 calls on the process's own standard handles;
+        // `mode` is a valid out-pointer. Invalid handles make them fail.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if handle.is_null() || handle as isize == -1 {
+                return Console::Other;
+            }
+            let mut mode = 0u32;
+            if GetConsoleMode(handle, &mut mode) == 0 {
+                return Console::Other;
+            }
+            if mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+                || SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+            {
+                Console::Vt
+            } else {
+                Console::Legacy
+            }
+        }
+    };
+    enable(STD_ERROR_HANDLE);
+    enable(STD_OUTPUT_HANDLE)
+}
+
+#[cfg(not(windows))]
+pub fn prepare_console() -> Console {
+    Console::Other
+}
+
+/// Windows consoles have no TERM; with VT processing they are capable
+/// terminals. Elsewhere an unknown terminal stays unknown.
+pub fn console_kind(kind: TerminalKind, term_set: bool, console: Console) -> TerminalKind {
+    if kind == TerminalKind::Unknown && !term_set && console == Console::Vt {
+        TerminalKind::WindowsConsole
+    } else {
+        kind
+    }
+}
+
 pub fn detect() -> Capabilities {
     let env = |k: &str| std::env::var(k).ok();
+    let console = prepare_console();
     let ancestors = process::ancestors();
-    let kind = detect_kind(&env, ancestors);
+    let term_set = has(&env, "TERM");
+    let kind = console_kind(detect_kind(&env, ancestors), term_set, console);
     let is_tty = stdout_is_tty();
     let (cols, rows, cell_px) = if is_tty {
         window_size().unwrap_or((80, 24, None))
@@ -353,7 +442,11 @@ pub fn detect() -> Capabilities {
         cols,
         rows,
         cell_px: cell_px.filter(|&(w, h)| w > 0 && h > 0),
-        color: detect_color(&env, kind),
+        color: if console == Console::Legacy {
+            ColorSupport::Ascii
+        } else {
+            detect_color(&env, kind)
+        },
         kind,
         multiplexer: detect_multiplexer(&env),
         ssh: detect_ssh(&env),
@@ -476,6 +569,51 @@ mod tests {
             TerminalKind::Unknown
         );
         assert_eq!(kind(&[("TERM", "xterm-256color")]), TerminalKind::Unknown);
+    }
+
+    #[test]
+    fn detects_windows_terminals() {
+        assert_eq!(
+            kind(&[("WT_SESSION", "f0e1-42")]),
+            TerminalKind::WindowsTerminal
+        );
+        // WSL inside Windows Terminal: TERM is set, WT_SESSION is forwarded.
+        assert_eq!(
+            kind(&[("WT_SESSION", "x"), ("TERM", "xterm-256color")]),
+            TerminalKind::WindowsTerminal
+        );
+        assert_eq!(kind(&[("ConEmuANSI", "ON")]), TerminalKind::ConEmu);
+        // VS Code's terminal on Windows also sets TERM_PROGRAM.
+        assert_eq!(
+            kind(&[("TERM_PROGRAM", "vscode"), ("WT_SESSION", "x")]),
+            TerminalKind::VsCode
+        );
+        assert_eq!(TerminalKind::WindowsTerminal.native_image_protocol(), None);
+    }
+
+    #[test]
+    fn windows_console_needs_vt_processing() {
+        let k = TerminalKind::Unknown;
+        assert_eq!(
+            console_kind(k, false, Console::Vt),
+            TerminalKind::WindowsConsole
+        );
+        assert_eq!(console_kind(k, false, Console::Legacy), k);
+        // A TERM, or a pipe, says nothing about the Windows console.
+        assert_eq!(console_kind(k, true, Console::Vt), k);
+        assert_eq!(console_kind(k, false, Console::Other), k);
+        assert_eq!(
+            console_kind(TerminalKind::Kitty, false, Console::Vt),
+            TerminalKind::Kitty
+        );
+        assert_eq!(
+            detect_color(&env_of(&[]), TerminalKind::WindowsConsole),
+            ColorSupport::TrueColor
+        );
+        assert_eq!(
+            detect_color(&env_of(&[("NO_COLOR", "1")]), TerminalKind::WindowsConsole),
+            ColorSupport::Ascii
+        );
     }
 
     #[test]

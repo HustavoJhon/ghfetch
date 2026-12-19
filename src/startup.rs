@@ -92,8 +92,10 @@ pub fn should_run(cfg: &StartupConfig, ctx: &Context) -> Result<(), Skip> {
     if !ctx.stdin_tty || !ctx.stdout_tty {
         return Err(Skip::NotATerminal);
     }
+    // Windows consoles have no TERM at all; elsewhere a missing one means
+    // a bare environment (cron, `env -i`, some IDE runners).
     let term = env("TERM").unwrap_or_default();
-    if term.is_empty() || term == "dumb" {
+    if term == "dumb" || (term.is_empty() && !cfg!(windows)) {
         return Err(Skip::DumbTerminal);
     }
     if let Some(what) = embedded_terminal(env) {

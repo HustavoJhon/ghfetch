@@ -71,13 +71,20 @@ pub fn resolve(
         IconMode::Auto => {}
     }
     match term {
-        None | Some("" | "dumb") => return Decision::Unsupported("dumb terminal"),
+        Some("dumb") => return Decision::Unsupported("dumb terminal"),
+        // Windows consoles have no TERM.
+        None | Some("") if !cfg!(windows) => return Decision::Unsupported("dumb terminal"),
         Some("linux") => return Decision::Unsupported("Linux console"),
         _ => {}
     }
     if ssh {
         // The fonts that matter are on the client, not on this machine.
         return Decision::Unsupported("SSH session");
+    }
+    if cfg!(windows) {
+        // Windows terminals do not fall back to any installed font for
+        // missing glyphs, so an installed Nerd Font proves nothing.
+        return Decision::Unsupported("console font unknown on Windows (set icons = \"nerd\")");
     }
     match find_font() {
         Some(p) => Decision::Font(p),
@@ -199,11 +206,17 @@ mod tests {
     fn auto_needs_a_local_capable_terminal_and_a_font() {
         let font = || Some(PathBuf::from("/f/JetBrainsMonoNerdFont-Regular.ttf"));
         let none = || None;
-        assert!(resolve(IconMode::Auto, Some("xterm-kitty"), false, font).enabled());
+        // Windows never guesses from installed fonts.
         assert_eq!(
-            resolve(IconMode::Auto, Some("foot"), false, none),
-            Decision::NoFont
+            resolve(IconMode::Auto, Some("xterm-kitty"), false, font).enabled(),
+            !cfg!(windows)
         );
+        if !cfg!(windows) {
+            assert_eq!(
+                resolve(IconMode::Auto, Some("foot"), false, none),
+                Decision::NoFont
+            );
+        }
         for (term, ssh) in [(Some("linux"), false), (Some("dumb"), false), (None, false)] {
             assert!(!resolve(IconMode::Auto, term, ssh, font).enabled());
         }
