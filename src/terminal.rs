@@ -158,6 +158,8 @@ pub struct Capabilities {
     /// Size of one character cell in pixels, when the terminal reports it.
     pub cell_px: Option<(u16, u16)>,
     pub color: ColorSupport,
+    /// Whether non-ASCII characters (box drawing, blocks, bullets) show.
+    pub unicode: bool,
     pub kind: TerminalKind,
     /// Image protocol auto mode may use here.
     pub image: Option<ImageProtocol>,
@@ -326,6 +328,29 @@ pub fn detect_color(env: EnvFn, kind: TerminalKind) -> ColorSupport {
     }
 }
 
+/// Whether the terminal shows UTF-8 text. Terminals ghfetch recognises are
+/// UTF-8 by default; for the rest the locale decides (`LC_ALL`, then
+/// `LC_CTYPE`, then `LANG`, as the C library reads them). Windows consoles
+/// receive UTF-16 through the console API, so they always qualify.
+pub fn detect_unicode(env: EnvFn, kind: TerminalKind) -> bool {
+    let term = env("TERM").unwrap_or_default();
+    if matches!(term.as_str(), "dumb" | "vt100" | "vt102" | "vt220" | "ansi")
+        || kind == TerminalKind::LinuxConsole
+    {
+        return false;
+    }
+    if !matches!(kind, TerminalKind::Unknown | TerminalKind::Xterm) || cfg!(windows) {
+        return true;
+    }
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|k| env(k).filter(|v| !v.is_empty()))
+        .is_some_and(|locale| {
+            let l = locale.to_ascii_lowercase();
+            l.contains("utf-8") || l.contains("utf8")
+        })
+}
+
 /// Picks the avatar renderer.
 ///
 /// Graphics are never emitted when stdout is not a terminal, and auto mode
@@ -342,7 +367,8 @@ pub fn select_avatar_mode(
         return AvatarMode::Ascii;
     }
     let color = color_override.unwrap_or(caps.color);
-    let text = if color == ColorSupport::Ascii {
+    // Half blocks need Unicode; without it the avatar is drawn in ASCII.
+    let text = if color == ColorSupport::Ascii || !caps.unicode {
         AvatarMode::Ascii
     } else {
         AvatarMode::Blocks(color)
@@ -481,6 +507,7 @@ pub fn detect() -> Capabilities {
         cols,
         rows,
         cell_px: cell_px.filter(|&(w, h)| w > 0 && h > 0),
+        unicode: detect_unicode(&env, kind),
         color: if console == Console::Legacy {
             ColorSupport::Ascii
         } else {
@@ -580,6 +607,7 @@ mod tests {
             rows: 40,
             cell_px: Some((10, 20)),
             color: ColorSupport::TrueColor,
+            unicode: true,
             kind,
             image: kind.native_image_protocol(),
             multiplexer: None,
@@ -767,6 +795,48 @@ mod tests {
                 TerminalKind::AppleTerminal
             ),
             ColorSupport::Color256
+        );
+    }
+
+    #[test]
+    fn unicode_follows_terminal_and_locale() {
+        let u = |pairs: &[(&str, &str)], k| detect_unicode(&env_of(pairs), k);
+        let unknown = TerminalKind::Unknown;
+        assert!(u(&[], TerminalKind::Kitty));
+        assert!(u(&[("TERMUX_VERSION", "1")], TerminalKind::Termux));
+        assert!(!u(&[("TERM", "linux")], TerminalKind::LinuxConsole));
+        assert!(!u(&[("TERM", "dumb"), ("LANG", "en_US.UTF-8")], unknown));
+        assert!(!u(&[("TERM", "vt100")], unknown));
+        if !cfg!(windows) {
+            assert!(u(&[("LANG", "en_US.UTF-8")], unknown));
+            assert!(u(&[("LC_CTYPE", "es_ES.utf8")], unknown));
+            // LC_ALL overrides LANG, empty values are skipped.
+            assert!(!u(&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")], unknown));
+            assert!(u(&[("LC_ALL", ""), ("LANG", "C.UTF-8")], unknown));
+            assert!(!u(&[("LANG", "POSIX")], unknown));
+            assert!(!u(&[], unknown));
+            assert!(!u(&[("LANG", "en_US.ISO-8859-1")], TerminalKind::Xterm));
+        }
+    }
+
+    #[test]
+    fn ascii_terminals_get_an_ascii_avatar() {
+        let mut c = caps(TerminalKind::Unknown);
+        c.unicode = false;
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Ascii
+        );
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Blocks, None, &c),
+            AvatarMode::Ascii
+        );
+        // Images do not depend on the character set.
+        let mut k = caps(TerminalKind::Kitty);
+        k.unicode = false;
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &k),
+            AvatarMode::Image(ImageProtocol::Kitty)
         );
     }
 

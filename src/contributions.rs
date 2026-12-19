@@ -147,16 +147,21 @@ fn heading(p: &Painter, width: usize, o: &ViewOptions) -> Vec<Line> {
     if inline {
         head.pad(2);
         head.push(p, Style::fg(pal::YELLOW).bold(), o.login);
-        head.push(p, Style::fg(pal::GRAY), &format!(" · {}", o.period));
+        head.push(
+            p,
+            Style::fg(pal::GRAY),
+            &format!(" {} {}", p.glyphs().sep, o.period),
+        );
     }
     let rule = width.saturating_sub(head.width + 1);
     if rule > 0 {
         head.pad(1);
-        head.push(p, Style::fg(pal::BG2), &"─".repeat(rule));
+        head.push(p, Style::fg(pal::BG2), &p.glyphs().rule.repeat(rule));
     }
     let mut lines = vec![head];
     if !inline {
-        for part in wrap(&format!("{} · {}", o.login, o.period), width.max(1)) {
+        let who = format!("{} {} {}", o.login, p.glyphs().sep, o.period);
+        for part in wrap(&who, width.max(1)) {
             lines.push(Line::styled(p, Style::fg(pal::GRAY), &part));
         }
     }
@@ -166,10 +171,11 @@ fn heading(p: &Painter, width: usize, o: &ViewOptions) -> Vec<Line> {
 /// Larger cell for the full calendar; without colors the glyph carries the
 /// level.
 fn glyph(p: &Painter, level: u8) -> &'static str {
+    let g = p.glyphs();
     if p.has_color() {
-        "■"
+        g.cell
     } else {
-        ["·", "░", "▒", "▓", "█"][level.min(4) as usize]
+        g.levels[level.min(4) as usize]
     }
 }
 
@@ -443,6 +449,27 @@ mod tests {
             }
         }
         assert!(view(&d, &Painter::plain(), min_view_width() - 1, &opts(53)).is_none());
+    }
+
+    #[test]
+    fn ascii_view_uses_only_ascii() {
+        let d = year();
+        for p in [
+            Painter::plain().with_ascii(true),
+            Painter::new(ColorSupport::Color16).with_ascii(true),
+        ] {
+            for width in [min_view_width(), 40, 120] {
+                let lines = view(&d, &p, width, &opts(53)).unwrap();
+                for l in &lines {
+                    assert!(l.text.is_ascii(), "{:?}", l.text);
+                    assert!(l.width <= width);
+                }
+            }
+        }
+        let plain = view(&d, &Painter::plain().with_ascii(true), 120, &opts(53)).unwrap();
+        let text: String = plain.iter().map(|l| l.text.clone() + "\n").collect();
+        // Without color the level is in the character.
+        assert!(text.contains("Less . : + * # More"), "{}", text);
     }
 
     #[test]

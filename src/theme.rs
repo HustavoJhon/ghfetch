@@ -60,20 +60,80 @@ impl Style {
     }
 }
 
-/// Emits SGR sequences for the terminal's real color depth (or none at all).
+/// Decorative characters, in a Unicode and a pure ASCII variant.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Glyphs {
+    /// Section rules.
+    pub rule: &'static str,
+    /// Usage bar, filled and empty parts.
+    pub bar_full: &'static str,
+    pub bar_empty: &'static str,
+    /// Between inline values ("TypeScript · Rust").
+    pub sep: &'static str,
+    /// Before a repository's star count.
+    pub star: &'static str,
+    /// Before a language name; empty to show the name alone.
+    pub dot: &'static str,
+    /// Contribution cell when color carries the level.
+    pub cell: &'static str,
+    /// Contribution cells by level when there is no color.
+    pub levels: [&'static str; 5],
+}
+
+pub const UNICODE: Glyphs = Glyphs {
+    rule: "─",
+    bar_full: "━",
+    bar_empty: "━",
+    sep: "·",
+    // ✶ is covered by common monospace fonts (★ often is not).
+    star: "✶",
+    dot: "●",
+    cell: "■",
+    levels: ["·", "░", "▒", "▓", "█"],
+};
+
+pub const ASCII: Glyphs = Glyphs {
+    rule: "-",
+    bar_full: "=",
+    bar_empty: "-",
+    sep: "|",
+    star: "*",
+    dot: "",
+    cell: "#",
+    levels: [".", ":", "+", "*", "#"],
+};
+
+/// Emits SGR sequences for the terminal's real color depth (or none at all)
+/// and picks the character set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Painter {
     pub depth: ColorSupport,
+    /// Only ASCII characters (no box drawing, blocks or bullets).
+    pub ascii: bool,
 }
 
 impl Painter {
     pub fn new(depth: ColorSupport) -> Self {
-        Self { depth }
+        Self {
+            depth,
+            ascii: false,
+        }
     }
 
     pub fn plain() -> Self {
-        Self {
-            depth: ColorSupport::Ascii,
+        Self::new(ColorSupport::Ascii)
+    }
+
+    pub fn with_ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
+    }
+
+    pub fn glyphs(&self) -> &'static Glyphs {
+        if self.ascii {
+            &ASCII
+        } else {
+            &UNICODE
         }
     }
 
@@ -365,6 +425,31 @@ pub fn display_width(s: &str) -> usize {
 #[cfg(test)]
 mod width_tests {
     use super::*;
+
+    #[test]
+    fn ascii_glyphs_are_ascii_and_single_cell() {
+        let g = &ASCII;
+        let all = [
+            g.rule,
+            g.bar_full,
+            g.bar_empty,
+            g.sep,
+            g.star,
+            g.dot,
+            g.cell,
+        ]
+        .into_iter()
+        .chain(g.levels);
+        for s in all {
+            assert!(s.is_ascii(), "{:?}", s);
+            assert!(display_width(s) <= 1, "{:?}", s);
+        }
+        for s in [UNICODE.rule, UNICODE.star, UNICODE.cell] {
+            assert_eq!(display_width(s), 1);
+        }
+        assert!(Painter::plain().with_ascii(true).glyphs() == &ASCII);
+        assert!(Painter::plain().glyphs() == &UNICODE);
+    }
 
     #[test]
     fn widths_ignore_escapes_and_count_wide_chars() {

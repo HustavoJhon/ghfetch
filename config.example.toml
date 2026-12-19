@@ -39,6 +39,12 @@ avatar_mode = "auto"
 
 visuals = true              # usage bars for memory and disk
 
+# Characters used for rules, bars, bullets and the text avatar:
+#   auto    - Unicode when the terminal and locale (LANG / LC_ALL) support it
+#   unicode - always Unicode
+#   ascii   - plain ASCII only (old consoles, serial lines, odd fonts)
+charset = "auto"
+
 # Icons before labels:
 #   auto - when a Nerd Font is installed and the session is local
 #   nerd - always (needs a Nerd Font v3 in the terminal)

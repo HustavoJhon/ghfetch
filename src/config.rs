@@ -84,6 +84,8 @@ pub struct DisplayConfig {
     pub image_protocol: String,
     /// Usage bars.
     pub visuals: bool,
+    /// Characters: auto (from the terminal and locale), unicode or ascii.
+    pub charset: String,
     /// System rows to show, in order. Unset = built-in default list.
     pub system_fields: Option<Vec<String>>,
 }
@@ -106,6 +108,7 @@ impl Default for DisplayConfig {
             avatar_mode: "auto".to_string(),
             image_protocol: "auto".to_string(),
             visuals: true,
+            charset: "auto".to_string(),
             system_fields: None,
         }
     }

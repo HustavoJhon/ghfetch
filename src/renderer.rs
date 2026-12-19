@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::github::{GitHubProfile, RepoInfo};
 use crate::icons;
 use crate::system::{self, SystemInfo};
-use crate::theme::{display_width, pal, thousands, wrap, Line, Painter, Rgb, Style};
+use crate::theme::{display_width, pal, thousands, wrap, Glyphs, Line, Painter, Rgb, Style};
 use chrono::NaiveDate;
 use std::borrow::Cow;
 
@@ -124,7 +124,7 @@ impl Plan {
 fn layout(input: &Input, frame: &Frame, inner: usize, repos: bool, avatar_ok: bool) -> Plan {
     let cfg = &input.config.display;
     let p = &frame.painter;
-    let sections = build_sections(input, repos);
+    let sections = build_sections(input, repos, p.glyphs());
     let nat = Natural::of(&sections, p, input.config);
     let top_at = |w: usize| top_block(input, p, &sections, &nat, w);
 
@@ -302,7 +302,7 @@ struct Sections {
     right: Vec<Section>,
 }
 
-fn build_sections(input: &Input, repos: bool) -> Sections {
+fn build_sections(input: &Input, repos: bool, g: &Glyphs) -> Sections {
     let cfg = &input.config.display;
     let left = match (cfg.show_system_info, input.system) {
         (true, Some(s)) => system_section(s, input.config),
@@ -311,7 +311,7 @@ fn build_sections(input: &Input, repos: bool) -> Sections {
     let mut right = Vec::new();
     if cfg.show_profile_info {
         if let Some(profile) = input.profile {
-            right.push(github_section(profile, input));
+            right.push(github_section(profile, input, g));
         } else if let Some(note) = input.remote_note {
             right.push(Section {
                 title: "GITHUB",
@@ -445,7 +445,7 @@ fn identity(input: &Input, p: &Painter, width: usize) -> Vec<Line> {
     // "username · Full Name", wrapping rather than cutting long values.
     let login_style = Style::fg(pal::YELLOW).bold();
     let name_style = Style::fg(pal::FG).bold();
-    let sep = " · ";
+    let sep = &format!(" {} ", p.glyphs().sep);
     match name {
         Some(name) if display_width(login) + display_width(sep) + display_width(name) <= width => {
             let mut head = Line::styled(p, login_style, login);
@@ -490,7 +490,7 @@ fn identity(input: &Input, p: &Painter, width: usize) -> Vec<Line> {
         meta.push("open to work".into());
     }
     if !meta.is_empty() {
-        for part in wrap(&meta.join(" · "), width) {
+        for part in wrap(&meta.join(sep), width) {
             lines.push(Line::styled(p, Style::fg(pal::GRAY), &part));
         }
     }
@@ -556,7 +556,7 @@ fn heading(s: &Section, p: &Painter, width: usize, config: &Config) -> Line {
     let rule = width.saturating_sub(l.width + 1);
     if rule > 0 {
         l.pad(1);
-        l.push(p, Style::fg(pal::BG2), &"─".repeat(rule));
+        l.push(p, Style::fg(pal::BG2), &p.glyphs().rule.repeat(rule));
     }
     l
 }
@@ -628,7 +628,15 @@ fn natural_width(s: &Section, p: &Painter, config: &Config, bars: bool) -> usize
             }
             Row::Text(t, _) => display_width(t).min(48),
             Row::Repo { language, .. } => {
-                let lang = language.as_deref().map_or(0, |l| 4 + display_width(l));
+                let dot = p.glyphs().dot;
+                let dot_w = if dot.is_empty() {
+                    0
+                } else {
+                    display_width(dot) + 1
+                };
+                let lang = language
+                    .as_deref()
+                    .map_or(0, |l| 2 + dot_w + display_width(l));
                 name_w + 2 + 2 + stars_w + lang
             }
         })
@@ -704,9 +712,9 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                 description,
             } => {
                 let mut meta = Line::new();
-                // ✶ is covered by common monospace fonts (★ often is not).
-                let star = if icons { "\u{f005} " } else { "✶ " };
-                meta.push(p, Style::fg(pal::YELLOW), star);
+                let g = p.glyphs();
+                let star = if icons { "\u{f005}" } else { g.star };
+                meta.push(p, Style::fg(pal::YELLOW), &format!("{} ", star));
                 meta.push(
                     p,
                     Style::fg(pal::FG),
@@ -714,7 +722,9 @@ fn render_rows(s: &Section, p: &Painter, width: usize, config: &Config, out: &mu
                 );
                 if let Some(lang) = language {
                     meta.pad(2);
-                    meta.push(p, Style::fg(language_color(lang)), "● ");
+                    if !g.dot.is_empty() {
+                        meta.push(p, Style::fg(language_color(lang)), &format!("{} ", g.dot));
+                    }
                     meta.push(p, Style::fg(pal::GRAY), lang);
                 }
                 let name_style = Style::fg(pal::FG).bold();
@@ -755,9 +765,10 @@ fn append_bar(line: &mut Line, p: &Painter, pct: u8, room: usize, visuals: bool)
             60..=84 => pal::YELLOW,
             _ => pal::RED,
         };
+        let g = p.glyphs();
         line.pad(2);
-        line.push(p, Style::fg(color), &"━".repeat(filled));
-        line.push(p, Style::fg(pal::BG2), &"━".repeat(BAR - filled));
+        line.push(p, Style::fg(color), &g.bar_full.repeat(filled));
+        line.push(p, Style::fg(pal::BG2), &g.bar_empty.repeat(BAR - filled));
         line.push(p, Style::fg(pal::GRAY), &label);
     } else if room >= label.len() + 2 {
         line.push(p, Style::fg(pal::GRAY), &format!(" ({}%)", pct));
@@ -848,8 +859,9 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
 }
 
 /// Followers, repositories, stars, languages and join date.
-fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
+fn github_section(profile: &GitHubProfile, input: &Input, g: &Glyphs) -> Section {
     let cfg = &input.config.profile;
+    let sep = format!(" {} ", g.sep);
     let fg = Style::fg(pal::FG);
     let gray = Style::fg(pal::GRAY);
     let mut rows = Vec::new();
@@ -864,7 +876,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
             if value.is_empty() {
                 value.push((text, fg));
             } else {
-                value.push((format!(" · {}", text), gray));
+                value.push((format!("{}{}", sep, text), gray));
             }
         }
         rows.push(Row::Kv {
@@ -878,7 +890,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
         let mut value = vec![(thousands(profile.public_repos), fg)];
         if cfg.show_public_gists && profile.public_gists > 0 {
             value.push((
-                format!(" · {} gists", thousands(profile.public_gists)),
+                format!("{}{} gists", sep, thousands(profile.public_gists)),
                 gray,
             ));
         }
@@ -900,7 +912,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
             let mut value = Vec::new();
             for (i, l) in langs.iter().enumerate() {
                 if i > 0 {
-                    value.push((" · ".to_string(), gray));
+                    value.push((sep.clone(), gray));
                 }
                 value.push((l.clone(), Style::fg(language_color(l))));
             }
@@ -1224,6 +1236,22 @@ mod tests {
         let out = render_at(200, 12, Painter::plain(), true);
         let avatar_rows = out.lines().filter(|l| l.starts_with(" #")).count();
         assert!(avatar_rows <= 12 - 2 || avatar_rows == MIN_AVATAR_ROWS);
+    }
+
+    #[test]
+    fn ascii_mode_emits_only_ascii() {
+        for painter in [
+            Painter::plain().with_ascii(true),
+            Painter::new(ColorSupport::Color16).with_ascii(true),
+        ] {
+            for cols in [30, 60, 80, 120, 200] {
+                let out = render_at(cols, 50, painter, true);
+                assert!(out.is_ascii(), "cols={}: {}", cols, out);
+                assert!(out.contains("SYSTEM") && out.contains("REPOSITORIES"));
+            }
+        }
+        let out = render_typical(120, 50);
+        assert!(out.contains('·') && out.contains('─'));
     }
 
     #[test]

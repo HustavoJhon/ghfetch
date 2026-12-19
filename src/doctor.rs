@@ -77,6 +77,10 @@ pub fn report(
         ("cell size", cell),
         ("color", color_name(caps.color).to_string()),
         (
+            "characters",
+            if caps.unicode { "unicode" } else { "ascii" }.to_string(),
+        ),
+        (
             "multiplexer",
             caps.multiplexer.unwrap_or("none").to_string(),
         ),
@@ -145,6 +149,7 @@ mod tests {
             rows: 30,
             cell_px: None,
             color: ColorSupport::TrueColor,
+            unicode: true,
             kind: TerminalKind::Foot,
             image: Some(ImageProtocol::Sixel),
             multiplexer: Some("tmux"),

@@ -94,12 +94,15 @@ pub fn resolve(
 
 /// Applies the configuration (`icons`, or the older `nerd_font_icons`) to
 /// the current terminal.
-pub fn decide(display: &crate::config::DisplayConfig, ssh: bool) -> Decision {
+pub fn decide(display: &crate::config::DisplayConfig, ssh: bool, unicode: bool) -> Decision {
     let mode = match IconMode::parse(&display.icons) {
         Some(IconMode::Auto) | None if display.nerd_font_icons => IconMode::Nerd,
         Some(m) => m,
         None => IconMode::Auto,
     };
+    if mode == IconMode::Auto && !unicode {
+        return Decision::Unsupported("ASCII-only output");
+    }
     let env = |k: &str| std::env::var(k).ok();
     resolve(mode, env("TERM").as_deref(), ssh, || {
         find_nerd_font(&font_dirs(&env, dirs::home_dir().as_deref()))
@@ -234,9 +237,17 @@ mod tests {
             nerd_font_icons: true,
             ..Default::default()
         };
-        assert_eq!(decide(&d, false), Decision::Forced(false));
+        assert_eq!(decide(&d, false, true), Decision::Forced(false));
         d.icons = "auto".into();
-        assert_eq!(decide(&d, true), Decision::Forced(true));
+        assert_eq!(decide(&d, true, true), Decision::Forced(true));
+        // ASCII output turns auto icons off, an explicit choice still wins.
+        d.nerd_font_icons = false;
+        assert_eq!(
+            decide(&d, false, false),
+            Decision::Unsupported("ASCII-only output")
+        );
+        d.icons = "nerd".into();
+        assert_eq!(decide(&d, false, false), Decision::Forced(true));
     }
 
     #[test]

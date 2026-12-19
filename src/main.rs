@@ -98,6 +98,10 @@ struct Cli {
     #[arg(long, value_name = "PROTOCOL", value_parser = parse_protocol)]
     image_protocol: Option<String>,
 
+    /// Use only ASCII characters: no box drawing, blocks, bullets or icons
+    #[arg(long, global = true)]
+    ascii: bool,
+
     /// Hide optional visuals (memory and disk usage bars)
     #[arg(long)]
     no_visuals: bool,
@@ -269,6 +273,25 @@ fn apply_flags(cli: &Cli, config: &mut config::Config) {
     if cli.no_visuals {
         d.visuals = false;
     }
+    if cli.ascii {
+        d.charset = "ascii".to_string();
+        if cli.icons.is_none() && !cli.nerd_font_icons {
+            d.icons = "none".to_string();
+        }
+    }
+}
+
+/// `display.charset`: `Some(true)` forces Unicode, `Some(false)` ASCII.
+fn charset_override(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "unicode" | "utf-8" | "utf8" => Some(true),
+        "ascii" => Some(false),
+        "auto" | "" => None,
+        other => {
+            eprintln!("ghfetch: unknown charset {:?}, using auto", other);
+            None
+        }
+    }
 }
 
 /// `--init-config`, `--enable-startup`, `--disable-startup`.
@@ -420,7 +443,7 @@ impl Drop for SignalBlock {
 }
 
 fn painter_for(when: ColorWhen, caps: &terminal::Capabilities) -> theme::Painter {
-    match when {
+    let painter = match when {
         ColorWhen::Never => theme::Painter::plain(),
         ColorWhen::Always if caps.color == ColorSupport::Ascii => {
             theme::Painter::new(ColorSupport::TrueColor)
@@ -428,7 +451,8 @@ fn painter_for(when: ColorWhen, caps: &terminal::Capabilities) -> theme::Painter
         ColorWhen::Always => theme::Painter::new(caps.color),
         ColorWhen::Auto if caps.is_tty => theme::Painter::new(caps.color),
         ColorWhen::Auto => theme::Painter::plain(),
-    }
+    };
+    painter.with_ascii(!caps.unicode)
 }
 
 /// `ghfetch contributions`: the full calendar, independent of the dashboard.
@@ -636,8 +660,11 @@ fn main() {
 
     apply_flags(&cli, &mut config);
 
-    let caps = terminal::detect();
-    let icon_decision = icons::decide(&config.display, caps.ssh);
+    let mut caps = terminal::detect();
+    if let Some(unicode) = charset_override(&config.display.charset) {
+        caps.unicode = unicode;
+    }
+    let icon_decision = icons::decide(&config.display, caps.ssh, caps.unicode);
     config.display.nerd_font_icons = icon_decision.enabled();
     let startup_decision = || {
         let env = |k: &str| std::env::var(k).ok();
