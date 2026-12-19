@@ -158,6 +158,9 @@ pub struct Capabilities {
     /// Size of one character cell in pixels, when the terminal reports it.
     pub cell_px: Option<(u16, u16)>,
     pub color: ColorSupport,
+    /// Whether cursor movement and erase sequences are understood (false
+    /// for TERM=dumb and Windows consoles without VT processing).
+    pub ansi: bool,
     /// Whether non-ASCII characters (box drawing, blocks, bullets) show.
     pub unicode: bool,
     pub kind: TerminalKind,
@@ -353,8 +356,9 @@ pub fn detect_unicode(env: EnvFn, kind: TerminalKind) -> bool {
 
 /// Picks the avatar renderer.
 ///
-/// Graphics are never emitted when stdout is not a terminal, and auto mode
-/// stays on text inside multiplexers (which need passthrough configuration).
+/// Graphics are never emitted when stdout is not a terminal or cannot take
+/// escape sequences. Auto mode stays on text inside multiplexers (which
+/// need passthrough configuration) and when colors are off (`NO_COLOR`).
 /// A forced sixel needs the cell pixel size to scale correctly; when the
 /// terminal does not report it, ghfetch falls back to text instead of drawing
 /// a distorted image.
@@ -363,7 +367,7 @@ pub fn select_avatar_mode(
     color_override: Option<ColorSupport>,
     caps: &Capabilities,
 ) -> AvatarMode {
-    if !caps.is_tty {
+    if !caps.is_tty || !caps.ansi {
         return AvatarMode::Ascii;
     }
     let color = color_override.unwrap_or(caps.color);
@@ -380,7 +384,10 @@ pub fn select_avatar_mode(
         ProtocolChoice::Force(p) if image_ok(p) => AvatarMode::Image(p),
         ProtocolChoice::Force(_) => text,
         ProtocolChoice::Auto => {
-            if caps.multiplexer.is_some() || color_override.is_some() {
+            if caps.multiplexer.is_some()
+                || color_override.is_some()
+                || caps.color == ColorSupport::Ascii
+            {
                 return text;
             }
             match caps.image {
@@ -508,6 +515,7 @@ pub fn detect() -> Capabilities {
         rows,
         cell_px: cell_px.filter(|&(w, h)| w > 0 && h > 0),
         unicode: detect_unicode(&env, kind),
+        ansi: console != Console::Legacy && env("TERM").as_deref() != Some("dumb"),
         color: if console == Console::Legacy {
             ColorSupport::Ascii
         } else {
@@ -607,6 +615,7 @@ mod tests {
             rows: 40,
             cell_px: Some((10, 20)),
             color: ColorSupport::TrueColor,
+            ansi: true,
             unicode: true,
             kind,
             image: kind.native_image_protocol(),
@@ -882,6 +891,30 @@ mod tests {
         assert_eq!(select_avatar_mode(forced, None, &c), AvatarMode::Ascii);
         assert_eq!(
             select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Ascii
+        );
+    }
+
+    #[test]
+    fn no_color_and_dumb_terminals_get_no_images() {
+        // NO_COLOR: auto mode keeps to plain text, an explicit choice wins.
+        let mut c = caps(TerminalKind::Kitty);
+        c.color = ColorSupport::Ascii;
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Auto, None, &c),
+            AvatarMode::Ascii
+        );
+        let forced = ProtocolChoice::Force(ImageProtocol::Kitty);
+        assert_eq!(
+            select_avatar_mode(forced, None, &c),
+            AvatarMode::Image(ImageProtocol::Kitty)
+        );
+        // TERM=dumb or a legacy console: no escape sequences at all.
+        let mut d = caps(TerminalKind::Kitty);
+        d.ansi = false;
+        assert_eq!(select_avatar_mode(forced, None, &d), AvatarMode::Ascii);
+        assert_eq!(
+            select_avatar_mode(ProtocolChoice::Blocks, None, &d),
             AvatarMode::Ascii
         );
     }

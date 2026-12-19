@@ -94,7 +94,12 @@ pub fn resolve(
 
 /// Applies the configuration (`icons`, or the older `nerd_font_icons`) to
 /// the current terminal.
-pub fn decide(display: &crate::config::DisplayConfig, ssh: bool, unicode: bool) -> Decision {
+pub fn decide(
+    display: &crate::config::DisplayConfig,
+    ssh: bool,
+    unicode: bool,
+    tty: bool,
+) -> Decision {
     let mode = match IconMode::parse(&display.icons) {
         Some(IconMode::Auto) | None if display.nerd_font_icons => IconMode::Nerd,
         Some(m) => m,
@@ -102,6 +107,10 @@ pub fn decide(display: &crate::config::DisplayConfig, ssh: bool, unicode: bool) 
     };
     if mode == IconMode::Auto && !unicode {
         return Decision::Unsupported("ASCII-only output");
+    }
+    if mode == IconMode::Auto && !tty {
+        // Piped or redirected: whatever reads it may lack the font.
+        return Decision::Unsupported("output is not a terminal");
     }
     let env = |k: &str| std::env::var(k).ok();
     resolve(mode, env("TERM").as_deref(), ssh, || {
@@ -237,17 +246,22 @@ mod tests {
             nerd_font_icons: true,
             ..Default::default()
         };
-        assert_eq!(decide(&d, false, true), Decision::Forced(false));
+        assert_eq!(decide(&d, false, true, true), Decision::Forced(false));
         d.icons = "auto".into();
-        assert_eq!(decide(&d, true, true), Decision::Forced(true));
+        assert_eq!(decide(&d, true, true, true), Decision::Forced(true));
+        assert_eq!(decide(&d, false, true, false), Decision::Forced(true));
         // ASCII output turns auto icons off, an explicit choice still wins.
         d.nerd_font_icons = false;
         assert_eq!(
-            decide(&d, false, false),
+            decide(&d, false, false, true),
             Decision::Unsupported("ASCII-only output")
         );
+        assert_eq!(
+            decide(&d, false, true, false),
+            Decision::Unsupported("output is not a terminal")
+        );
         d.icons = "nerd".into();
-        assert_eq!(decide(&d, false, false), Decision::Forced(true));
+        assert_eq!(decide(&d, false, false, false), Decision::Forced(true));
     }
 
     #[test]

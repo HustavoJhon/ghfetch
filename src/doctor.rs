@@ -57,7 +57,12 @@ pub fn report(
         .unwrap_or_else(|| "-".into());
     let mut notes = Vec::new();
     if !caps.is_tty {
-        notes.push("stdout is not a terminal: no colors or graphics are emitted");
+        notes.push("stdout is not a terminal: no colors, icons or graphics are emitted");
+    }
+    if !caps.ansi {
+        notes.push("the terminal takes no escape sequences (TERM=dumb or a legacy console)");
+    } else if caps.color == ColorSupport::Ascii && choice == ProtocolChoice::Auto {
+        notes.push("colors are off (NO_COLOR or TERM), so auto mode draws no images");
     }
     if caps.multiplexer.is_some() && choice == ProtocolChoice::Auto {
         notes.push("inside a multiplexer auto mode uses text (graphics need passthrough)");
@@ -149,6 +154,7 @@ mod tests {
             rows: 30,
             cell_px: None,
             color: ColorSupport::TrueColor,
+            ansi: true,
             unicode: true,
             kind: TerminalKind::Foot,
             image: Some(ImageProtocol::Sixel),

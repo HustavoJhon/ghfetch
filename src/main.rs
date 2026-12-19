@@ -485,9 +485,12 @@ fn contributions_command(
     };
     let client = github::GitHubClient::new(config.github_token.clone(), cache, policy, true);
     let user = &config.username;
-    let loading = std::io::stderr().is_terminal() && policy != github::FetchPolicy::CacheOnly;
+    // A transient progress line, erased once the data is in: only where
+    // the erase sequence works.
+    let loading =
+        std::io::stderr().is_terminal() && caps.ansi && policy != github::FetchPolicy::CacheOnly;
     if loading {
-        eprint!("ghfetch: loading contributions for {}…", user);
+        eprint!("ghfetch: loading contributions for {}...", user);
     }
     let fetched = client.fetch_contributions(user, period, ttl);
     if loading {
@@ -664,7 +667,7 @@ fn main() {
     if let Some(unicode) = charset_override(&config.display.charset) {
         caps.unicode = unicode;
     }
-    let icon_decision = icons::decide(&config.display, caps.ssh, caps.unicode);
+    let icon_decision = icons::decide(&config.display, caps.ssh, caps.unicode, caps.is_tty);
     config.display.nerd_font_icons = icon_decision.enabled();
     let startup_decision = || {
         let env = |k: &str| std::env::var(k).ok();
