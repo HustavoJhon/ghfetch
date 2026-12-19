@@ -9,6 +9,7 @@ mod graphics;
 mod greeting;
 mod icons;
 mod integration;
+mod platform;
 mod process;
 mod renderer;
 mod startup;

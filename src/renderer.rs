@@ -20,6 +20,7 @@ use crate::icons;
 use crate::system::{self, SystemInfo};
 use crate::theme::{display_width, pal, thousands, wrap, Line, Painter, Rgb, Style};
 use chrono::NaiveDate;
+use std::borrow::Cow;
 
 const MARGIN: usize = 1;
 /// Space between the avatar and the info column.
@@ -511,7 +512,7 @@ struct Section {
 enum Row {
     /// Label, icon key and value segments.
     Kv {
-        label: &'static str,
+        label: Cow<'static, str>,
         icon: &'static str,
         value: Vec<(String, Style)>,
         /// Optional usage bar (percent) appended when there is room.
@@ -531,7 +532,7 @@ enum Row {
 impl Row {
     fn kv(label: &'static str, icon: &'static str, value: impl Into<String>) -> Row {
         Row::Kv {
-            label,
+            label: label.into(),
             icon,
             value: vec![(value.into(), Style::fg(pal::FG))],
             bar: None,
@@ -772,12 +773,22 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
     let mut rows = Vec::new();
     let fields: Vec<&str> = match &config.display.system_fields {
         Some(f) => f.iter().map(String::as_str).collect(),
-        None => DEFAULT_SYSTEM_FIELDS.to_vec(),
+        None => {
+            let mut f = DEFAULT_SYSTEM_FIELDS.to_vec();
+            // Phones and tablets: the model right after the OS.
+            if known(&s.device) {
+                f.insert(1, "device");
+            }
+            f
+        }
     };
     for field in fields {
         match field {
             "os" if known(&s.os_pretty) => {
                 rows.push(Row::kv("OS", "os", format!("{} {}", s.os_pretty, s.arch)))
+            }
+            "device" | "model" if known(&s.device) => {
+                rows.push(Row::kv("Device", "host", s.device.clone()))
             }
             "host" | "hostname" if known(&s.hostname) => {
                 rows.push(Row::kv("Host", "host", s.hostname.clone()))
@@ -802,7 +813,7 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
             "cpu" if known(&s.cpu) => rows.push(Row::kv("CPU", "cpu", s.cpu.clone())),
             "gpu" if known(&s.gpu) => rows.push(Row::kv("GPU", "gpu", s.gpu.clone())),
             "memory" | "ram" if s.ram_total > 0 => rows.push(Row::Kv {
-                label: "Memory",
+                label: "Memory".into(),
                 icon: "memory",
                 value: vec![(
                     format!("{} / {}", s.ram_used_str(), s.ram_total_str()),
@@ -811,7 +822,7 @@ fn system_section(s: &SystemInfo, config: &Config) -> Vec<Section> {
                 bar: Some(system::percent(s.ram_used, s.ram_total)),
             }),
             "disk" if s.disk_total > 0 => rows.push(Row::Kv {
-                label: "Disk (/)",
+                label: format!("Disk ({})", s.disk_label).into(),
                 icon: "disk",
                 value: vec![(
                     format!("{} / {}", s.disk_used_str(), s.disk_total_str()),
@@ -857,7 +868,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
             }
         }
         rows.push(Row::Kv {
-            label: "Followers",
+            label: "Followers".into(),
             icon: "followers",
             value,
             bar: None,
@@ -872,7 +883,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
             ));
         }
         rows.push(Row::Kv {
-            label: "Repos",
+            label: "Repos".into(),
             icon: "repos",
             value,
             bar: None,
@@ -894,7 +905,7 @@ fn github_section(profile: &GitHubProfile, input: &Input) -> Section {
                 value.push((l.clone(), Style::fg(language_color(l))));
             }
             rows.push(Row::Kv {
-                label: "Languages",
+                label: "Languages".into(),
                 icon: "languages",
                 value,
                 bar: None,
@@ -1039,6 +1050,8 @@ mod tests {
             resolution: "2560x1440".into(),
             uptime: "1h 2m".into(),
             packages: "1200 (pacman)".into(),
+            disk_label: "/".into(),
+            ..Default::default()
         }
     }
 
@@ -1281,6 +1294,32 @@ mod tests {
         assert!(out.contains(&format!("\x1b[{}C", MARGIN + c + GAP)));
         // The image area is skipped with cursor movement, never overwritten.
         assert!(!out.contains(&" ".repeat(c)));
+    }
+
+    #[test]
+    fn android_shows_the_device_and_the_data_partition() {
+        let cfg = Config::default();
+        let mut sys = system();
+        sys.os_pretty = "Android 14".into();
+        sys.arch = "aarch64".into();
+        sys.device = "Google Pixel 7".into();
+        sys.disk_label = "/data".into();
+        let input = Input {
+            config: &cfg,
+            username: "u",
+            system: Some(&sys),
+            profile: None,
+            repos: None,
+            has_avatar: false,
+            remote_note: None,
+        };
+        let out = render(&input, &frame(48, 40, Painter::plain()), &mut |_, _| None);
+        let lines: Vec<&str> = out.lines().collect();
+        let os = lines.iter().position(|l| l.contains("Android 14")).unwrap();
+        assert!(lines[os + 1].contains("Device") && lines[os + 1].contains("Pixel 7"));
+        assert!(out.contains("Disk (/data)"));
+        // Desktops without a device model keep the old rows.
+        assert!(!render_typical(120, 50).contains("Device"));
     }
 
     #[test]

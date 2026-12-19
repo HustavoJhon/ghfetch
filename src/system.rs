@@ -3,8 +3,9 @@
 //! Everything here is read from the kernel / filesystem directly. Subprocesses
 //! are only used as a last resort on platforms without a file-based source.
 
+use crate::platform;
 use crate::process;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
@@ -13,12 +14,16 @@ pub struct SystemInfo {
     pub arch: String,
     pub kernel: String,
     pub hostname: String,
+    /// Device model (Android phones and tablets).
+    pub device: String,
     pub cpu: String,
     pub gpu: String,
     pub ram_used: u64,
     pub ram_total: u64,
     pub disk_used: u64,
     pub disk_total: u64,
+    /// Which filesystem the disk figures describe ("/", "/data", "C:").
+    pub disk_label: String,
     pub shell: String,
     pub terminal: String,
     pub desktop_env: String,
@@ -37,8 +42,11 @@ pub fn gather() -> SystemInfo {
             .with_cpu(CpuRefreshKind::new()),
     );
 
+    let env = |k: &str| std::env::var(k).ok();
+    let termux = platform::termux_prefix(&env);
     let ancestors = process::ancestors(12);
-    let (disk_used, disk_total) = disk_usage();
+    let (disk_path, disk_label) = disk_target(termux.is_some());
+    let (disk_used, disk_total) = disk_usage(&disk_path);
     let wm = window_manager();
     let desktop_env = desktop_env();
 
@@ -47,19 +55,21 @@ pub fn gather() -> SystemInfo {
         arch: std::env::consts::ARCH.to_string(),
         kernel: System::kernel_version().unwrap_or_else(unknown),
         hostname: System::host_name().unwrap_or_else(unknown),
+        device: device(),
         cpu: cpu_name(&sys),
         gpu: gpu(),
         ram_used: sys.used_memory(),
         ram_total: sys.total_memory(),
         disk_used,
         disk_total,
+        disk_label,
         shell: shell(&ancestors),
-        terminal: terminal(&ancestors),
+        terminal: terminal(&ancestors, termux.is_some()),
         desktop_env,
         wm,
         resolution: resolution(),
         uptime: format_uptime(System::uptime()),
-        packages: packages(),
+        packages: packages(termux.as_deref()),
     }
 }
 
@@ -70,21 +80,48 @@ fn unknown() -> String {
 // ---------------------------------------------------------------- OS
 
 fn os_pretty() -> String {
-    if cfg!(target_os = "linux") {
-        for path in ["/etc/os-release", "/usr/lib/os-release"] {
-            if let Ok(contents) = std::fs::read_to_string(path) {
-                if let Some(name) = parse_os_release(&contents) {
-                    return name;
-                }
-            }
-        }
-        return "Linux".to_string();
+    use sysinfo::System;
+    if cfg!(target_os = "android") {
+        return platform::android_version(&platform::android_prop);
     }
-    let name = sysinfo::System::name().unwrap_or_else(unknown);
-    match sysinfo::System::os_version() {
+    if cfg!(target_os = "linux") {
+        let name = ["/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|p| parse_os_release(&std::fs::read_to_string(p).ok()?))
+            .unwrap_or_else(|| "Linux".to_string());
+        return match platform::detect_wsl() {
+            Some(wsl) => format!("{} ({})", name, wsl.label()),
+            None => name,
+        };
+    }
+    if cfg!(target_os = "macos") {
+        // sysinfo names the kernel ("Darwin"), not the product.
+        return match System::os_version() {
+            Some(v) => format!("macOS {}", v),
+            None => "macOS".to_string(),
+        };
+    }
+    if cfg!(windows) {
+        // "Windows 11 Pro"
+        if let Some(v) = System::long_os_version() {
+            return v;
+        }
+    }
+    let name = System::name().unwrap_or_else(unknown);
+    match System::os_version() {
         Some(v) => format!("{} {}", name, v),
         None => name,
     }
+}
+
+/// Phone or tablet model; other platforms leave it unknown.
+fn device() -> String {
+    if cfg!(target_os = "android") {
+        if let Some(d) = platform::android_device(&platform::android_prop) {
+            return d;
+        }
+    }
+    unknown()
 }
 
 pub fn parse_os_release(contents: &str) -> Option<String> {
@@ -104,14 +141,44 @@ pub fn parse_os_release(contents: &str) -> Option<String> {
 
 fn cpu_name(sys: &sysinfo::System) -> String {
     let cpus = sys.cpus();
-    let Some(first) = cpus.first() else {
-        return unknown();
-    };
-    let brand = clean_cpu_brand(first.brand());
-    if brand.is_empty() {
-        return unknown();
+    let brand = cpus
+        .first()
+        .map(|c| clean_cpu_brand(c.brand()))
+        .filter(|b| !b.is_empty());
+    // On Android the SoC says more than the first core's ARM part name.
+    let soc = || platform::android_soc(&platform::android_prop);
+    let name = if cfg!(target_os = "android") {
+        soc().or(brand)
+    } else {
+        brand
     }
-    format!("{} ({})", brand, cpus.len())
+    .or_else(|| {
+        std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|c| parse_cpuinfo_model(&c))
+    });
+    match name {
+        Some(n) if !cpus.is_empty() => format!("{} ({})", n, cpus.len()),
+        Some(n) => n,
+        None => unknown(),
+    }
+}
+
+/// CPU name from /proc/cpuinfo on ARM and other boards where sysinfo finds
+/// no brand string.
+pub fn parse_cpuinfo_model(cpuinfo: &str) -> Option<String> {
+    let value = |key: &str| {
+        cpuinfo.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == key)
+                .then(|| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+    };
+    ["model name", "Hardware", "cpu model", "Processor", "Model"]
+        .iter()
+        .find_map(|k| value(k))
+        .map(|v| clean_cpu_brand(&v))
 }
 
 pub fn clean_cpu_brand(brand: &str) -> String {
@@ -315,9 +382,31 @@ fn lspci_gpu() -> Option<String> {
 
 // ---------------------------------------------------------------- Disk
 
+/// The filesystem to report and its label. In Termux the root filesystem
+/// is Android's read-only system partition; the user's data lives on
+/// `/data`, where the Termux home is. On macOS "/" is the sealed system
+/// volume and user files are on the Data volume.
+fn disk_target(termux: bool) -> (PathBuf, String) {
+    if termux {
+        if let Some(home) = dirs::home_dir() {
+            return (home, "/data".to_string());
+        }
+    }
+    if cfg!(target_os = "macos") {
+        let data = PathBuf::from("/System/Volumes/Data");
+        if data.is_dir() {
+            return (data, "/".to_string());
+        }
+    }
+    (PathBuf::from("/"), "/".to_string())
+}
+
 #[cfg(unix)]
-fn disk_usage() -> (u64, u64) {
-    let path = std::ffi::CString::new("/").expect("static path");
+fn disk_usage(path: &Path) -> (u64, u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return (0, 0);
+    };
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `path` is a valid NUL-terminated string and `st` is a properly
     // sized, writable statvfs struct.
@@ -331,7 +420,7 @@ fn disk_usage() -> (u64, u64) {
 }
 
 #[cfg(not(unix))]
-fn disk_usage() -> (u64, u64) {
+fn disk_usage(_path: &Path) -> (u64, u64) {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .list()
@@ -358,10 +447,13 @@ fn shell(ancestors: &[String]) -> String {
         .unwrap_or_else(unknown)
 }
 
-fn terminal(ancestors: &[String]) -> String {
+fn terminal(ancestors: &[String], termux: bool) -> String {
     let env = |k: &str| std::env::var(k).ok();
     if let Some(tp) = env("TERM_PROGRAM") {
         return pretty_terminal_name(&tp);
+    }
+    if termux {
+        return platform::termux_name(&env);
     }
     if let Some(name) = process::terminal_ancestor(ancestors) {
         return pretty_terminal_name(&name);
@@ -385,6 +477,7 @@ pub fn pretty_terminal_name(raw: &str) -> String {
         "xterm" => "xterm",
         "tmux" | "tmux: server" => "tmux",
         "sshd" | "sshd-session" => "SSH",
+        "com.termux" => "Termux",
         _ => return raw.to_string(),
     };
     pretty.to_string()
@@ -479,7 +572,7 @@ fn drm_modes() -> Vec<String> {
 
 // ---------------------------------------------------------------- Packages
 
-fn packages() -> String {
+fn packages(termux: Option<&Path>) -> String {
     let mut counts: Vec<(usize, &str)> = Vec::new();
     let mut push = |n: usize, name| {
         if n > 0 {
@@ -487,7 +580,17 @@ fn packages() -> String {
         }
     };
 
-    if cfg!(any(target_os = "linux", target_os = "android")) {
+    if let Some(prefix) = termux {
+        // Termux keeps its own package databases under $PREFIX (apt or
+        // pacman flavour); the Android system has none.
+        push(
+            count_matching_lines(prefix.join("var/lib/dpkg/status"), |l| {
+                l == "Status: install ok installed"
+            }),
+            "dpkg",
+        );
+        push(count_dirs(prefix.join("var/lib/pacman/local")), "pacman");
+    } else if cfg!(target_os = "linux") {
         push(count_dirs("/var/lib/pacman/local"), "pacman");
         push(
             count_matching_lines("/var/lib/dpkg/status", |l| {
@@ -550,7 +653,7 @@ fn count_dirs<P: AsRef<Path>>(path: P) -> usize {
         .unwrap_or(0)
 }
 
-fn count_matching_lines(path: &str, pred: impl Fn(&str) -> bool) -> usize {
+fn count_matching_lines<P: AsRef<Path>>(path: P, pred: impl Fn(&str) -> bool) -> usize {
     std::fs::read_to_string(path)
         .map(|s| s.lines().filter(|l| pred(l)).count())
         .unwrap_or(0)
@@ -654,6 +757,28 @@ mod tests {
         let (v, d) = pci_lookup(db, 0x1002, 0x73ff).unwrap();
         assert_eq!(pretty_gpu_name(&v, &d), "AMD Radeon RX 6600/6600 XT/6600M");
         assert!(pci_lookup(db, 0x8086, 0x0001).is_none());
+    }
+
+    #[test]
+    fn cpu_model_from_cpuinfo() {
+        let pi = "processor\t: 0\nBogoMIPS\t: 108.00\nHardware\t: BCM2835\nModel\t\t: Raspberry Pi 4 Model B Rev 1.4\n";
+        assert_eq!(parse_cpuinfo_model(pi).as_deref(), Some("BCM2835"));
+        let x86 = "processor\t: 0\nmodel name\t: Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz\n";
+        assert_eq!(
+            parse_cpuinfo_model(x86).as_deref(),
+            Some("Intel Core i5-8250U")
+        );
+        assert_eq!(parse_cpuinfo_model("processor\t: 0\nHardware\t:\n"), None);
+        assert_eq!(parse_cpuinfo_model(""), None);
+    }
+
+    #[test]
+    fn missing_sources_count_as_nothing() {
+        let nowhere = Path::new("/nonexistent/ghfetch");
+        assert_eq!(count_dirs(nowhere), 0);
+        assert_eq!(count_matching_lines(nowhere.join("status"), |_| true), 0);
+        assert_eq!(count_command_lines("ghfetch-no-such-command", &[]), 0);
+        assert_eq!(packages(Some(nowhere)), "Unknown");
     }
 
     #[test]
