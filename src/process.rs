@@ -1,4 +1,4 @@
-//! Minimal process-tree helpers (Linux `/proc`, no subprocesses).
+//! Minimal process-tree helpers (`/proc` on Linux and Android, no subprocesses).
 
 /// Shell binaries recognised when walking the process tree.
 pub const SHELLS: &[&str] = &[
@@ -22,7 +22,7 @@ pub fn is_shell(name: &str) -> bool {
     SHELLS.contains(&normalize_name(name))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn read_stat(pid: u32) -> Option<(String, u32)> {
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
     // Format: "pid (comm) state ppid ..."; comm may contain spaces/parens.
@@ -34,7 +34,7 @@ fn read_stat(pid: u32) -> Option<(String, u32)> {
 }
 
 /// Ancestor process names, nearest first (parent, grandparent, ...).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn ancestors(max_depth: usize) -> Vec<String> {
     let mut names = Vec::new();
     let mut pid = std::os::unix::process::parent_id();
@@ -53,7 +53,7 @@ pub fn ancestors(max_depth: usize) -> Vec<String> {
     names
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn ancestors(_max_depth: usize) -> Vec<String> {
     Vec::new()
 }

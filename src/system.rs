@@ -142,7 +142,7 @@ pub fn clean_cpu_brand(brand: &str) -> String {
 // ---------------------------------------------------------------- GPU
 
 fn gpu() -> String {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let names = linux_gpus();
         if !names.is_empty() {
@@ -170,7 +170,7 @@ fn gpu() -> String {
 }
 
 /// GPUs from `/sys/bus/pci/devices`, named through the hwdata `pci.ids` file.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn linux_gpus() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
         return Vec::new();
@@ -211,18 +211,20 @@ fn linux_gpus() -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn read_hex(path: &Path) -> Option<u16> {
     let s = read_trim(path)?;
     u16::from_str_radix(s.trim_start_matches("0x"), 16).ok()
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 fn read_trim(path: &Path) -> Option<String> {
     std::fs::read_to_string(path)
         .ok()
         .map(|s| s.trim().to_string())
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 /// Looks up `(vendor name, device name)` in a pci.ids database.
 pub fn pci_lookup(db: &str, vendor: u16, device: u16) -> Option<(String, String)> {
     let vendor_hex = format!("{:04x}", vendor);
@@ -253,6 +255,7 @@ pub fn pci_lookup(db: &str, vendor: u16, device: u16) -> Option<(String, String)
     vendor_name.map(|vn| (vn.to_string(), format!("Device {}", device_hex)))
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 fn vendor_short(id: u16, fallback: &str) -> String {
     match id {
         0x10de => "NVIDIA".into(),
@@ -266,6 +269,7 @@ fn vendor_short(id: u16, fallback: &str) -> String {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 /// "NVIDIA Corporation" + "GA106 [GeForce RTX 3060]" -> "NVIDIA GeForce RTX 3060".
 pub fn pretty_gpu_name(vendor: &str, device: &str) -> String {
     let vendor = if vendor.contains("NVIDIA") {
@@ -294,7 +298,7 @@ pub fn pretty_gpu_name(vendor: &str, device: &str) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn lspci_gpu() -> Option<String> {
     let out = Command::new("lspci").arg("-mm").output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
@@ -407,7 +411,7 @@ fn window_manager() -> String {
             return de;
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if has("DISPLAY") && !has("WAYLAND_DISPLAY") {
         if let Ok(out) = Command::new("wmctrl").arg("-m").output() {
             let s = String::from_utf8_lossy(&out.stdout);
@@ -436,7 +440,7 @@ fn desktop_env() -> String {
 }
 
 fn resolution() -> String {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let modes = drm_modes();
         if !modes.is_empty() {
@@ -447,7 +451,7 @@ fn resolution() -> String {
 }
 
 /// Preferred mode of each connected DRM output.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn drm_modes() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
@@ -483,7 +487,7 @@ fn packages() -> String {
         }
     };
 
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
         push(count_dirs("/var/lib/pacman/local"), "pacman");
         push(
             count_matching_lines("/var/lib/dpkg/status", |l| {
